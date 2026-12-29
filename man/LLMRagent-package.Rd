@@ -4,32 +4,17 @@
 \name{LLMRagent-package}
 \alias{LLMRagent}
 \alias{LLMRagent-package}
-\title{LLMRagent: agents, multi-agent conversations, and agent experiments}
+\title{Language model agents for research}
 \description{
-LLMRagent builds on LLMR's provider layer to provide:
+Create an \code{\link[=agent]{agent()}} with a model configuration from \code{\link[LLMR:llm_config]{LLMR::llm_config()}}.
+Use \code{\link[=conversation]{conversation()}} for a shared discussion or \code{\link[=interview]{interview()}} for a
+series of questions. \code{\link[=agent_experiment]{agent_experiment()}} repeats a procedure across
+conditions and keeps a result or an error for each replication.
 }
 \details{
-\itemize{
-\item \code{\link[=agent]{agent()}}: an agent with a persona and an LLMR model config. It calls
-native tools, keeps memory, holds to a budget, and can stream replies
-with \code{chat(stream = TRUE)}.
-\item \code{\link[=agent_as_tool]{agent_as_tool()}}: expose an agent as a tool, so other agents can
-delegate to it; this is the primitive behind supervisor/specialist
-hierarchies.
-\item \code{\link[=agent_pipeline]{agent_pipeline()}}: run text through a fixed chain of specialists,
-keeping every intermediate product.
-\item \code{\link[=conversation]{conversation()}}: multi-agent conversations over a shared, attributed
-transcript, with turn-taking policies and stop rules; presets
-\code{\link[=debate]{debate()}}, \code{\link[=focus_group]{focus_group()}}, \code{\link[=interview]{interview()}}, and \code{\link[=deliberate]{deliberate()}}.
-\item \code{\link[=agent_experiment]{agent_experiment()}}: factorial designs over conditions and replications,
-run sequentially or in parallel, returning one tidy results frame.
-\item \code{\link[=agent_fanout_synthesis]{agent_fanout_synthesis()}}: an orchestrator that uses one strong model to
-plan and synthesize while many cheap models draft answers in parallel.
-}
-
-Every run yields a tidy transcript and a trace of calls, tokens, and
-timings. Combine with \code{LLMR::llm_log_enable()} for a complete per-call
-audit file.
+\code{\link[=as_agent_run]{as_agent_run()}} collects a study's records for \code{\link[=diagnostics]{diagnostics()}} and
+\code{\link[=report]{report()}}. Call \code{\link[LLMR:llm_log_enable]{LLMR::llm_log_enable()}} before the study to record
+the messages and the provider's replies.
 }
 \seealso{
 Useful links:
@@ -42,6 +27,11 @@ Useful links:
 }
 \author{
 \strong{Maintainer}: Ali Sanaei \email{sanaei@uchicago.edu}
+
+Authors:
+\itemize{
+  \item Ali Sanaei \email{sanaei@uchicago.edu}
+}
 
 }
 \keyword{internal}

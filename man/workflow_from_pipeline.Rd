@@ -2,7 +2,7 @@
 % Please edit documentation in R/workflow.R
 \name{workflow_from_pipeline}
 \alias{workflow_from_pipeline}
-\title{Express an agent pipeline as a workflow}
+\title{Create a workflow from a sequence of agents}
 \usage{
 workflow_from_pipeline(agents)
 }
@@ -13,12 +13,9 @@ workflow_from_pipeline(agents)
 An \code{agent_workflow}.
 }
 \description{
-Builds the linear graph equivalent of \code{\link[=agent_pipeline]{agent_pipeline()}} (node i is agent i,
-each feeding the next). The original \code{\link[=agent_pipeline]{agent_pipeline()}} keeps its own simple
-implementation; this exists to show the graph can express it and to let a linear
-pipeline gain checkpointing when wanted. The first agent reads
-\code{state$input}; the nodes are named \code{stage_1}, \code{stage_2}, and so on, and
-each writes its reply into the state under its own name.
+The workflow runs agents in order. The first agent reads \code{state$input},
+and each later agent reads the preceding reply. The workflow saves replies
+in the state under the node names \code{stage_1}, \code{stage_2} and so on.
 }
 \seealso{
 \code{\link[=agent_pipeline]{agent_pipeline()}}, \code{\link[=run_workflow]{run_workflow()}}

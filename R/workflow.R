@@ -1,37 +1,23 @@
-# workflow.R ------------------------------------------------------------------
-# A small, sequential, explicit-state graph runtime. Nodes are
-# agents, plain R functions, evaluators, or human gates; edges may be
-# conditional; loops are bounded. State is one explicit list passed between
-# nodes. A checkpoint (an RDS state snapshot + an append-only JSONL event line)
-# is written after every node, so a run can resume without rerunning completed
-# nodes, fork at a snapshot, and replay with state-hash verification. The
-# cursor records whether the run stopped at a node or while choosing the edge
-# after one, so a failed edge predicate is retried without repeating the node.
-# The existing pipeline()/conversation() are EXPRESSIBLE as workflows
-# (constructors below) but keep their own implementations as the simpler
-# interface: nobody is pushed onto the graph for a simple study.
+# The cursor distinguishes a node failure from an edge failure. An edge
+# retry starts from the saved node output.
 
 # ---- construction -----------------------------------------------------------
 
-#' Build an agent workflow (a small, explicit graph)
+#' Build an agent workflow
 #'
-#' A workflow is a directed graph whose nodes transform a shared, explicit
-#' `state` list. Build it with `agent_workflow()` then [add_node()] and
-#' [add_edge()]; run it with [run_workflow()]. The runtime is minimal:
-#' sequential execution, one mutable state, and a checkpoint after each node. A
-#' run is therefore auditable and resumable. Reach for it only when a study genuinely
-#' needs branching, looping, or mid-run human review; [agent_pipeline()] and
-#' [conversation()] remain the simpler interfaces.
+#' A workflow passes a list called `state` between steps, called nodes.
+#' Use [add_node()] to add each step and [add_edge()] to choose the next
+#' step. [run_workflow()] starts at the first node and saves the state
+#' after each step.
 #'
 #' @param name A label for the workflow.
-#' @return An `agent_workflow` object (built up immutably by [add_node()] /
-#'   [add_edge()]).
+#' @return An `agent_workflow` with no nodes or edges.
 #' @seealso [add_node()], [add_edge()], [run_workflow()], [resume_workflow()],
-#'   [fork_workflow()], [replay_run()]
+#'   [fork_workflow()]
 #' @examples
 #' wf <- agent_workflow("classify") |>
-#'   add_node("clean", function(state) { state$x <- trimws(state$input); state }) |>
-#'   add_node("label", function(state) { state$label <- nchar(state$x) > 3; state }) |>
+#'   add_node("clean", function(state) trimws(state$input)) |>
+#'   add_node("label", function(state) nchar(state$clean) > 3) |>
 #'   add_edge("clean", "label")
 #' run <- run_workflow(wf, input = "  hello  ")
 #' run$state$label
@@ -45,21 +31,24 @@ agent_workflow <- function(name) {
 
 #' Add a node to a workflow
 #'
-#' A node transforms the shared `state`. It may be: an [Agent] (its `reply()` is
-#' called on `state[[input_key]]` and the result written to `state[[output_key]]`);
-#' a plain `function(state)` returning the new state; an evaluator (a function or
-#' `Agent` + `schema` writing a structured verdict into state, used by
-#' conditional edges); or a [human_gate()] (pauses the run for sign-off).
+#' An agent node calls `$reply()` or, if you supply a schema,
+#' `$ask_structured()`. A function node receives the whole state.
+#' A [human_gate()] node pauses the run for approval.
 #'
 #' @param wf An `agent_workflow`.
 #' @param name Node name (unique within the workflow).
 #' @param node An `Agent`, a `function(state)`, or a `human_gate()` marker.
-#' @param input_key,output_key For an agent node: where to read the prompt and
-#'   write the reply in `state` (default `"input"` / the node name).
-#' @param schema For an evaluator agent node: a JSON schema; the parsed verdict
-#'   is written to `state[[output_key]]`.
+#' @param input_key,output_key An agent reads `state[[input_key]]` and writes
+#'   its reply to `state[[output_key]]`. The defaults are `"input"` and the
+#'   node name. The agent uses `state$input` when the requested input is
+#'   missing or `NULL`, or an empty string if both are missing or `NULL`.
+#'   A function can return a list to replace the state. The workflow stores
+#'   a data frame or a single value under `output_key`.
+#' @param schema Optional JSON schema for an agent node. The node stores
+#'   the parsed reply under `output_key`. A parse failure leaves that
+#'   field absent.
 #' @param ... Reserved.
-#' @return The workflow, with the node added. The first node added is the entry.
+#' @return The workflow with the node added. The first node added runs first.
 #' @seealso [agent_workflow()], [add_edge()]
 #' @export
 add_node <- function(wf, name, node, input_key = "input", output_key = NULL,
@@ -81,18 +70,15 @@ add_node <- function(wf, name, node, input_key = "input", output_key = NULL,
 
 #' Add an edge to a workflow
 #'
-#' Connects two nodes. With `when = NULL` the edge is unconditional; with a
-#' predicate `when = function(state) -> logical` it is taken only when the
-#' predicate returns `TRUE` (a `FALSE`, an `NA`, or any other value leaves the
-#' edge untaken). After a node, the runtime takes the first outgoing edge, in
-#' the order the edges were added, whose predicate holds or that is
-#' unconditional. A back-edge forms a loop, bounded by `max_steps` in
-#' [run_workflow()].
+#' The workflow checks outgoing edges in the order added and takes the first
+#' with no condition or a condition that returns `TRUE`. If none qualify,
+#' the path ends. A [human_gate()] still pauses for approval at the end
+#' of a path. To repeat a step, add an edge back to it. [run_workflow()]
+#' limits the number of steps with `max_steps`.
 #'
-#' A predicate that raises an error ends the run with status `"failed"`; the
-#' error, naming the edge, is returned in the run's `error` field and recorded
-#' in its event log, and no later edge is tried. [resume_workflow()] retries
-#' the edge selection after the predicate has been repaired.
+#' If a condition raises an error, the run ends with status `"failed"`.
+#' The error message names the edge. After you fix the condition,
+#' [resume_workflow()] checks the edges again.
 #'
 #' @param wf An `agent_workflow`.
 #' @param from,to Node names.
@@ -104,9 +90,7 @@ add_edge <- function(wf, from, to, when = NULL) {
   stopifnot(inherits(wf, "agent_workflow"))
   wf$edges <- rbind(wf$edges, tibble::tibble(from = as.character(from)[1],
                                              to = as.character(to)[1]))
-  # Append the predicate WITHOUT deleting the slot: `list[[i]] <- NULL` removes
-  # the element in R, so an unconditional (NULL) edge must be appended as a
-  # length-1 list to keep edge_when aligned with the edges rows.
+  # Store a NULL predicate in a list to keep it aligned with its edge row.
   wf$edge_when <- c(wf$edge_when, list(when))
   wf
 }
@@ -123,31 +107,30 @@ print.agent_workflow <- function(x, ...) {
 
 #' Run a workflow
 #'
-#' Executes the graph from its entry node, threading one explicit `state` list,
-#' writing a checkpoint (state snapshot + event line) after each node. Stops at a
-#' terminal node (no outgoing edge taken), when a human gate pauses the run, or
-#' when a node or an edge predicate raises an error, which ends the run as
-#' `"failed"`. Exceeding `max_steps` raises `llmragent_workflow_error`.
+#' The workflow starts at the first node. It saves the state on disk
+#' after each step. A human gate pauses the run for approval. If a node or
+#' edge condition raises an error, the function returns a failed run.
+#' Exceeding `max_steps` raises `llmragent_workflow_error`.
 #'
-#' When an edge predicate fails, the node before it has completed and its
-#' state is saved; the event log records the failed edge separately from the
-#' node visits, and [resume_workflow()] retries only the edge selection.
+#' Use [resume_workflow()] to continue a paused or failed run. The saved
+#' state includes the completed node's work even if an edge raises an error.
 #'
 #' @param wf An `agent_workflow`.
 #' @param input The initial input, placed at `state$input`.
-#' @param state Optional initial state list (merged with `input`).
-#' @param checkpoint_dir Optional directory for checkpoints (state RDS + a
-#'   `run.jsonl` event log + a `cursor.json`). When `NULL`, a temporary directory
-#'   is used so resume/replay still work within the session.
-#' @param max_steps Maximum number of steps, counting visits to human gates
-#'   (loop guard).
-#' @param quiet If `FALSE`, print one line per node.
-#' @param ... Passed to agent nodes' `reply()`.
-#' @return An object of class `agent_workflow_run`: a list with `status`
-#'   (`"done"`, `"paused"`, or `"failed"`), `state`, `checkpoint_dir`, `steps`
-#'   (a tibble of node/status/state_hash for the nodes visited in this call),
-#'   (when paused) `checkpoint`, and (when failed) `error`, the error message.
-#' @seealso [resume_workflow()], [fork_workflow()], [replay_run()]
+#' @param state Optional initial list. A non-`NULL` `input` replaces
+#'   `state$input`. Use `state = list(topic = "Transit")` for `state$topic`.
+#' @param checkpoint_dir Optional directory for checkpoints (state in RDS
+#'   format, a `run.jsonl` event log and a `cursor.json`). If `NULL`, a
+#'   temporary directory holds the checkpoints for this session.
+#' @param max_steps Maximum number of steps, including visits to human gates.
+#' @param quiet If `FALSE`, print progress after successful function and
+#'   agent nodes.
+#' @param ... Arguments to agent nodes' `$reply()` or `$ask_structured()`.
+#' @return An `agent_workflow_run` list with `status`
+#'   (`"done"`, `"paused"`, or `"failed"`), `state`, `checkpoint_dir` and `steps`
+#'   (a tibble with `node` and `status` for each visit).
+#'   A paused run also has a `checkpoint`. A failed run has an `error` message.
+#' @seealso [resume_workflow()], [fork_workflow()]
 #' @export
 run_workflow <- function(wf, input = NULL, state = NULL, checkpoint_dir = NULL,
                          max_steps = 64L, quiet = TRUE, ...) {
@@ -160,13 +143,12 @@ run_workflow <- function(wf, input = NULL, state = NULL, checkpoint_dir = NULL,
   if (!is.null(input)) st$input <- input
   run_id <- .llmragent_id("wfrun")
   .wf_save_state(dir, 0L, "entry", st)
-  .wf_log(dir, run_id, "entry", "ok", LLMR::llm_hash(st), 0L)
+  .wf_log(dir, run_id, "entry", "ok", 0L)
 
   .wf_drive(wf, st, dir, run_id, node = wf$entry, step = 0L,
             max_steps = max_steps, quiet = quiet, ...)
 }
 
-# The driver: execute nodes following edges until terminal / paused / budget.
 #' @keywords internal
 #' @noRd
 .wf_drive <- function(wf, st, dir, run_id, node, step, max_steps, quiet,
@@ -197,20 +179,18 @@ run_workflow <- function(wf, input = NULL, state = NULL, checkpoint_dir = NULL,
     out <- tryCatch(.wf_exec_node(nd, st, ...), error = identity)
     if (inherits(out, "error")) {
       .wf_save_state(dir, step, cur, st)
-      .wf_log(dir, run_id, cur, "failed", LLMR::llm_hash(st), step,
+      .wf_log(dir, run_id, cur, "failed", step,
               note = conditionMessage(out))
       .wf_cursor(dir, run_id, cur, step, "failed", source = cur)
-      steps[[length(steps) + 1L]] <- list(node = cur, status = "failed",
-                                          state_hash = LLMR::llm_hash(st))
+      steps[[length(steps) + 1L]] <- list(node = cur, status = "failed")
       res <- .wf_result("failed", st, dir, steps)
       res$error <- conditionMessage(out)
       return(res)
     }
     st <- out
-    sh <- LLMR::llm_hash(st)
     .wf_save_state(dir, step, cur, st)
-    .wf_log(dir, run_id, cur, "ok", sh, step)
-    steps[[length(steps) + 1L]] <- list(node = cur, status = "ok", state_hash = sh)
+    .wf_log(dir, run_id, cur, "ok", step)
+    steps[[length(steps) + 1L]] <- list(node = cur, status = "ok")
     if (!quiet) cli::cli_text("{.strong [wf:{cur}]} done")
     tr <- .wf_transition(wf, cur, st, dir, run_id, step, steps, max_steps)
     if (!is.null(tr$result)) return(tr$result)
@@ -224,15 +204,14 @@ run_workflow <- function(wf, input = NULL, state = NULL, checkpoint_dir = NULL,
 .wf_transition <- function(wf, cur, st, dir, run_id, step, steps, max_steps,
                            gate_visit = FALSE) {
   gate <- identical(wf$nodes[[cur]]$kind, "human_gate")
-  sh <- LLMR::llm_hash(st)
   next_node <- tryCatch(.wf_next(wf, cur, st),
     llmragent_workflow_predicate_error = identity)
   if (inherits(next_node, "llmragent_workflow_predicate_error")) {
     if (gate && gate_visit) {
-      .wf_log(dir, run_id, cur, "ok", sh, step)
-      steps[[length(steps) + 1L]] <- list(node = cur, status = "ok", state_hash = sh)
+      .wf_log(dir, run_id, cur, "ok", step)
+      steps[[length(steps) + 1L]] <- list(node = cur, status = "ok")
     }
-    .wf_log(dir, run_id, cur, "failed", sh, step,
+    .wf_log(dir, run_id, cur, "failed", step,
             note = conditionMessage(next_node), kind = "workflow_edge",
             from = next_node$from, to = next_node$to,
             message = next_node$predicate_message)
@@ -249,23 +228,23 @@ run_workflow <- function(wf, input = NULL, state = NULL, checkpoint_dir = NULL,
       prompt = nd$node$prompt, dir = dir, step = step, max_steps = max_steps,
       decision = NULL, created_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z")),
       class = "llmragent_wf_checkpoint")
-    .wf_log(dir, run_id, cur, "paused", sh, step)
+    .wf_log(dir, run_id, cur, "paused", step)
     .wf_cursor(dir, run_id, next_node, step, "paused", phase = "gate", source = cur)
-    steps[[length(steps) + 1L]] <- list(node = cur, status = "paused", state_hash = sh)
+    steps[[length(steps) + 1L]] <- list(node = cur, status = "paused")
     return(list(result = .wf_result("paused", st, dir, steps, checkpoint = cp)))
   }
   list(next_node = next_node)
 }
 
-# Execute one node, returning the new state.
 #' @keywords internal
 #' @noRd
 .wf_exec_node <- function(nd, st, ...) {
   switch(nd$kind,
     "function" = {
       res <- nd$node(st)
-      if (!is.list(res)) { st[[nd$output_key]] <- res; res <- st }
-      res
+      if (is.list(res) && !is.data.frame(res)) return(res)
+      st[[nd$output_key]] <- res
+      st
     },
     agent = {
       prompt <- st[[nd$input_key]] %||% st$input %||% ""
@@ -314,11 +293,13 @@ run_workflow <- function(wf, input = NULL, state = NULL, checkpoint_dir = NULL,
 }
 #' @keywords internal
 #' @noRd
-.wf_log <- function(dir, run_id, node, status, state_hash, step, note = NA_character_,
-                    kind = "workflow_node", from = NULL, to = NULL, message = NULL) {
+.wf_log <- function(dir, run_id, node, status, step, note = NA_character_,
+                    kind = "workflow_node", from = NULL, to = NULL, message = NULL,
+                    phase = NULL) {
   rec <- list(ts = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"), schema_version = "1.0",
               kind = kind, run_id = run_id, node = node, status = status,
-              state_hash = state_hash, step = step, note = note)
+              step = step, note = note)
+  if (!is.null(phase)) rec$phase <- phase
   if (identical(kind, "workflow_edge")) rec <- c(rec, list(from = from, to = to, message = message))
   line <- jsonlite::toJSON(rec, auto_unbox = TRUE, null = "null", na = "null")
   cat(as.character(line), "\n", sep = "", file = file.path(dir, "run.jsonl"), append = TRUE)
@@ -342,8 +323,8 @@ run_workflow <- function(wf, input = NULL, state = NULL, checkpoint_dir = NULL,
 #' @noRd
 .wf_result <- function(status, st, dir, steps, checkpoint = NULL) {
   step_tbl <- if (length(steps)) do.call(rbind, lapply(steps, function(s)
-    tibble::tibble(node = s$node, status = s$status, state_hash = s$state_hash)))
-    else tibble::tibble(node = character(0), status = character(0), state_hash = character(0))
+    tibble::tibble(node = s$node, status = s$status)))
+    else tibble::tibble(node = character(0), status = character(0))
   out <- list(status = status, state = st, checkpoint_dir = dir, steps = step_tbl)
   if (!is.null(checkpoint)) out$checkpoint <- checkpoint
   structure(out, class = "agent_workflow_run")
@@ -359,34 +340,32 @@ print.agent_workflow_run <- function(x, ...) {
   invisible(x)
 }
 
-# ---- resume / fork / replay -------------------------------------------------
+# ---- resume / fork -------------------------------------------------
 
 #' Resume a paused or failed workflow run
 #'
-#' Continues from the last good checkpoint without rerunning completed nodes. For
-#' a run paused at a human gate, supply `approve = TRUE` to proceed (or `FALSE`
-#' to stop). For a failed run, resume retries from the failed node; when the run
-#' failed in an edge predicate after its node completed, resume retries only
-#' the edge selection, so the node (and any model call it made) is not
-#' repeated. Pass the repaired workflow as `wf`. A gate whose edge selection
-#' failed pauses again once repaired, and still needs approval.
+#' A paused run continues past its gate when you approve it. A failed
+#' run retries the failed node or checks the outgoing edges again if
+#' the node finished.
 #'
-#' Restoring the saved state does not undo what a failed node did outside the
-#' workflow. Checkpoint directories written by earlier versions resume from
-#' the failed node, as they did before.
+#' The workflow checks `when` conditions on edges leaving a gate before
+#' pausing for approval (see [add_edge()]). It skips an edge if its condition
+#' returns `FALSE`. An error gives the run status `"failed"`. After you fix
+#' the error and resume, the workflow checks the edges again and pauses for
+#' approval. Restoring the state cannot undo actions outside the workflow.
 #'
-#' @param x A paused/failed `agent_workflow_run`, its `checkpoint`, or a
-#'   `checkpoint_dir` path (for a failed run, also pass `wf`).
-#' @param wf The `agent_workflow` (required when `x` is a bare `checkpoint_dir`
-#'   from a failed run, which carries no embedded workflow).
-#' @param approve For a gated pause: `TRUE` to continue past the gate.
-#' @param max_steps Loop guard for the continuation, counting the steps taken
-#'   before it.
+#' @param x A run that paused or failed, a gate checkpoint or the path
+#'   to the checkpoint directory.
+#' @param wf Supply the workflow when `x` is a failed run or a directory path.
+#'   A gate checkpoint includes its workflow.
+#' @param approve Use `TRUE` to continue or `FALSE` to leave a gate paused.
+#' @param max_steps Maximum number of steps, including those taken before
+#'   resuming.
 #' @param quiet If `FALSE`, print progress.
 #' @param ... Passed to agent nodes.
 #' @return An `agent_workflow_run` whose `steps` lists the nodes visited in the
-#'   continuation; the checkpoint directory keeps the whole event log.
-#' @seealso [run_workflow()], [fork_workflow()], [replay_run()]
+#'   continuation. The checkpoint directory keeps the full log.
+#' @seealso [run_workflow()], [fork_workflow()]
 #' @export
 resume_workflow <- function(x, wf = NULL, approve = TRUE, max_steps = 64L,
                             quiet = TRUE, ...) {
@@ -400,9 +379,7 @@ resume_workflow <- function(x, wf = NULL, approve = TRUE, max_steps = 64L,
             phase = if (identical(cp$phase, "edge")) "edge" else "node", ...)
 }
 
-# Resolve a resume target into a checkpoint: a paused checkpoint (carries the
-# workflow + next_node), or a failed run reconstructed from its dir (needs wf;
-# resumes from the failed node, i.e. the cursor's node).
+# Sort by step number even when the run exceeds 999 steps.
 #' @keywords internal
 #' @noRd
 .wf_snapshots <- function(dir) {
@@ -445,23 +422,27 @@ resume_workflow <- function(x, wf = NULL, approve = TRUE, max_steps = 64L,
             class = "llmragent_wf_checkpoint")
 }
 
-#' Fork a workflow run at a checkpoint
+#' Start a separate workflow run from a checkpoint
 #'
-#' Copies the state at a chosen step into a new directory with a fresh run id,
-#' optionally mutating it, and runs forward from there. The original run is
-#' untouched: resume continues the same run, fork branches a new one.
+#' The new run has its own run ID and starts from a saved state that you
+#' can change with `mutate`. Use a separate directory to keep the original
+#' run intact.
 #'
 #' @param x A `checkpoint_dir` or `agent_workflow_run`.
-#' @param wf The `agent_workflow` (needed to run the branch).
-#' @param at Step index to fork from (default: the last completed step).
-#' @param new_dir Directory for the branch (default: a fresh temp dir).
+#' @param wf The `agent_workflow` (needed to start the new run).
+#' @param at Step index to start from. The default uses the last saved state.
+#' @param new_dir Directory for the new run. The default is a temporary directory.
 #' @param mutate Optional `function(state) -> state` applied before running.
 #' @param max_steps,quiet,... As in [run_workflow()].
-#' @return An `agent_workflow_run` for the branch.
+#' @return An `agent_workflow_run` for the new run.
 #' @details
-#' A fork at a completed node continues along that node's outgoing edges and
-#' does not run the node again. If an edge predicate fails there, the branch
-#' ends as `"failed"`, with the error recorded in `new_dir`.
+#' The file `cursor.json` records where the run stopped. The function
+#' needs that file or the event log (`run.jsonl`) to find the starting
+#' node. The new run records its starting node and phase for further forks.
+#' In phase `"node"`, the workflow runs the node, retrying it if it failed.
+#' In phase `"edge"`, it checks edges leaving the completed node without
+#' repeating it. If an edge condition raises an error, the run ends as
+#' `"failed"` and records the error in `new_dir`.
 #' @seealso [run_workflow()], [resume_workflow()]
 #' @export
 fork_workflow <- function(x, wf, at = NULL, new_dir = NULL, mutate = NULL,
@@ -473,149 +454,62 @@ fork_workflow <- function(x, wf, at = NULL, new_dir = NULL, mutate = NULL,
     hit <- snaps[grepl(sprintf("^%03d_", at), snaps)]
     if (!length(hit)) stop("No snapshot at step ", at, call. = FALSE) else hit[1]
   }
+  step <- as.integer(sub("_.*$", "", pick))
+  # Distinct node names can share a filename. The cursor and event log
+  # retain the original name and distinguish a node failure from an edge failure.
+  cursor <- file.path(dir, "cursor.json")
+  cur <- if (file.exists(cursor)) tryCatch(jsonlite::fromJSON(cursor), error = function(e) {
+    warning("Cannot read the cursor. Checking the workflow log. ", conditionMessage(e),
+            call. = FALSE)
+    NULL
+  })
+  start <- cur$source %||% cur$next_node
+  if (isTRUE(cur$step == step) && isTRUE(cur$status %in% c("failed", "paused")) &&
+      identical(sprintf("%03d_%s.rds", step, .wf_safe(start)), pick)) {
+    phase <- if (cur$status == "paused") "edge" else cur$phase %||% "node"
+    if (phase == "node") step <- step - 1L
+  } else {
+    log <- .wf_read_log(dir)
+    hit <- which(log$step == step & sprintf("%03d_%s.rds", step, .wf_safe(log$node)) == pick)
+    if (!length(hit)) stop("Cannot determine where to fork at step ", step, ".", call. = FALSE)
+    event <- log[utils::tail(hit, 1L), ]
+    start <- event$node
+    phase <- NA_character_
+    if (event$kind == "workflow_start") {
+      phase <- event$phase
+    } else if (step == 0L && identical(start, "entry")) {
+      start <- wf$entry
+      phase <- "node"
+    } else if (event$kind == "workflow_node" && event$status == "failed") {
+      step <- step - 1L
+      phase <- "node"
+    } else if (event$kind == "workflow_edge" ||
+               (event$kind == "workflow_node" && event$status %in% c("ok", "paused"))) {
+      phase <- "edge"
+    }
+  }
+  if (!isTRUE(start %in% names(wf$nodes)) || !phase %in% c("node", "edge"))
+    stop("The checkpoint does not identify a valid continuation.", call. = FALSE)
+
   st <- readRDS(file.path(dir, "state", pick))
   if (is.function(mutate)) st <- mutate(st)
-  step <- as.integer(sub("_.*$", "", pick))
-  node_name <- sub("^[0-9]+_", "", sub("\\.rds$", "", pick))
-  nd <- .wf_resolve_node(wf, node_name)
   bdir <- new_dir %||% file.path(tempdir(), paste0("wf-fork-", .llmragent_id("ck")))
   dir.create(file.path(bdir, "state"), recursive = TRUE, showWarnings = FALSE)
   run_id <- .llmragent_id("wffork")
-  .wf_save_state(bdir, step, node_name, st)
-  .wf_log(bdir, run_id, node_name, "ok", LLMR::llm_hash(st), step)
-  # Continue from the node AFTER the forked one -- except at step 0: the
-  # "entry" snapshot is the state BEFORE any node ran, so a fork there must
-  # execute the entry node itself, not skip it.
-  start <- wf$entry
-  if (step != 0L) {
-    tr <- .wf_transition(wf, nd, st, bdir, run_id, step, list(), max_steps)
-    if (!is.null(tr$result)) return(tr$result)
-    start <- tr$next_node
-  }
-  .wf_drive(wf, st, bdir, run_id, node = start, step = step,
+  .wf_save_state(bdir, step, start, st)
+  .wf_log(bdir, run_id, start, "ok", step,
+          kind = "workflow_start", phase = phase)
+  .wf_drive(wf, st, bdir, run_id, node = start, step = step, phase = phase,
             max_steps = max_steps, quiet = quiet, ...)
 }
 
-#' Replay a workflow run, verifying state hashes
-#'
-#' Re-executes the graph from the original input and compares each node's
-#' resulting state hash to the recorded one. `verify = "structural"` (default)
-#' checks deterministic nodes (functions/evaluators) exactly and, for model
-#' (agent) nodes, does not require the sampled text to match (model output is
-#' nondeterministic); `verify = "strict"` requires every node to match (sound
-#' only for fully deterministic graphs or archive-served calls). A mismatch
-#' raises `llmragent_replay_mismatch` naming the first divergent node; so does
-#' a replay that finishes before reaching the end of the recorded run. A
-#' recorded log with a line that is not valid JSON, or an unreadable input
-#' snapshot, stops the replay with an error.
-#'
-#' A run containing a [human_gate()] replays up to the gate and pauses there,
-#' verifying the executed nodes before it; a pause is not an executed node, so
-#' its `replay_match` is `NA` and it occupies no comparison position.
-#'
-#' @param x A `checkpoint_dir` or `agent_workflow_run`.
-#' @param wf The `agent_workflow`.
-#' @param verify `"structural"` or `"strict"`.
-#' @param max_steps,quiet,... As in [run_workflow()].
-#' @return An `agent_workflow_run` for the replay (its `steps` carries a
-#'   `replay_match` column).
-#' @seealso [run_workflow()]
-#' @export
-replay_run <- function(x, wf, verify = c("structural", "strict"),
-                       max_steps = 64L, quiet = TRUE, ...) {
-  verify <- match.arg(verify)
-  dir <- .wf_dir_of(x)
-  recorded <- .wf_read_log(dir)
-  if (!nrow(recorded)) stop("No recorded run to replay.", call. = FALSE)
-  # The replay must start from the recorded input; an empty state in its place
-  # would replay a different run.
-  snaps <- .wf_snapshots(dir)
-  if (!length(snaps)) {
-    stop("The recorded run's input state could not be read (no snapshot in ",
-         file.path(dir, "state"), "), so it cannot be replayed.", call. = FALSE)
-  }
-  input_state <- tryCatch(readRDS(file.path(dir, "state", snaps[1])),
-    error = function(e) {
-      stop("The recorded run's input state could not be read (",
-           conditionMessage(e), "), so it cannot be replayed.", call. = FALSE)
-    })
+# Workflow adapters
 
-  fresh <- run_workflow(wf, state = input_state,
-                        checkpoint_dir = file.path(tempdir(), paste0("wf-replay-", .llmragent_id("ck"))),
-                        max_steps = max_steps, quiet = quiet, ...)
-
-  # Compare by SEQUENCE POSITION, not node name: the i-th executed node of the
-  # replay against the i-th recorded "ok" step. This is correct for loops (each
-  # visit to a node is a distinct position) where a name-based match would
-  # collapse every visit onto the first recorded one. A divergence in the
-  # executed sequence (different node order, or a different path through a
-  # branch) is itself a mismatch.
-  # Drop the "entry" event (the initial state snapshot, not an executed node):
-  # fresh$steps never contains it, so it must not occupy position 1 of the
-  # recorded sequence either. Paused (human-gate) steps are dropped from BOTH
-  # sides: rec_ok keeps only "ok" rows, and a fresh replay of a gated run
-  # pauses at the gate, whose row is a pause marker, not an executed node --
-  # keeping it on one side only would shift every later position. A gate's
-  # replay_match is NA (a pause is not hash-verified).
-  rec_ok <- recorded[recorded$status == "ok" & recorded$node != "entry", ]
-  fresh_idx <- which(fresh$steps$status != "paused")
-  matches <- rep(NA, nrow(fresh$steps))
-  for (j in seq_along(fresh_idx)) {
-    i <- fresh_idx[j]
-    nm <- fresh$steps$node[i]
-    fh <- fresh$steps$state_hash[i]
-    is_model <- nm %in% names(wf$nodes) &&
-      wf$nodes[[nm]]$kind %in% c("agent", "evaluator_agent")
-    if (j > nrow(rec_ok)) {
-      # the replay executed more steps than were recorded: a path divergence
-      matches[i] <- FALSE
-      rlang::abort(
-        sprintf("Replay diverged: step %d ('%s') has no recorded counterpart.", j, nm),
-        class = c("llmragent_replay_mismatch", "error", "condition"), node = nm)
-    }
-    rnode <- rec_ok$node[j]; rh <- rec_ok$state_hash[j]
-    # a different node at this position is a path divergence (always a mismatch)
-    if (!identical(nm, rnode)) {
-      matches[i] <- FALSE
-      rlang::abort(
-        sprintf("Replay diverged at step %d: recorded node '%s', replayed '%s'.", j, rnode, nm),
-        class = c("llmragent_replay_mismatch", "error", "condition"), node = nm)
-    }
-    same <- identical(rh, fh)
-    matches[i] <- same
-    if (!same && (identical(verify, "strict") || !is_model)) {
-      rlang::abort(
-        sprintf("Replay mismatch at step %d node '%s': recorded %s, replayed %s (verify = %s).",
-                j, nm, substr(rh, 1, 12), substr(fh, 1, 12), verify),
-        class = c("llmragent_replay_mismatch", "error", "condition"),
-        node = nm, recorded = rh, replayed = fh)
-    }
-  }
-  # A replay that finished with fewer executed steps than the record left part
-  # of the recorded run unverified: that is a divergence too. (A replay paused
-  # at a human gate stops early by design and is not checked here.)
-  if (identical(fresh$status, "done") && length(fresh_idx) < nrow(rec_ok)) {
-    k <- length(fresh_idx) + 1L
-    rlang::abort(
-      sprintf(paste0("Replay diverged: it finished after %d step(s), but the record has %d; ",
-                     "recorded step %d ('%s') was not replayed."),
-              length(fresh_idx), nrow(rec_ok), k, rec_ok$node[k]),
-      class = c("llmragent_replay_mismatch", "error", "condition"), node = rec_ok$node[k])
-  }
-  fresh$steps$replay_match <- matches
-  fresh
-}
-
-# ---- expressibility: pipeline / conversation as workflows -------------------
-
-#' Express an agent pipeline as a workflow
+#' Create a workflow from a sequence of agents
 #'
-#' Builds the linear graph equivalent of [agent_pipeline()] (node i is agent i,
-#' each feeding the next). The original [agent_pipeline()] keeps its own simple
-#' implementation; this exists to show the graph can express it and to let a linear
-#' pipeline gain checkpointing when wanted. The first agent reads
-#' `state$input`; the nodes are named `stage_1`, `stage_2`, and so on, and
-#' each writes its reply into the state under its own name.
+#' The workflow runs agents in order. The first agent reads `state$input`,
+#' and each later agent reads the preceding reply. The workflow saves replies
+#' in the state under the node names `stage_1`, `stage_2` and so on.
 #'
 #' @param agents A list of [Agent]s, in order (a single Agent is accepted).
 #' @return An `agent_workflow`.
@@ -641,13 +535,6 @@ workflow_from_pipeline <- function(agents) {
 
 #' @keywords internal
 #' @noRd
-.wf_as_checkpoint <- function(x) {
-  if (inherits(x, "llmragent_wf_checkpoint")) return(x)
-  if (inherits(x, "agent_workflow_run") && !is.null(x[["checkpoint"]])) return(x[["checkpoint"]])
-  stop("No workflow checkpoint found; pass a paused run or its $checkpoint.", call. = FALSE)
-}
-#' @keywords internal
-#' @noRd
 .wf_dir_of <- function(x) {
   if (is.character(x)) return(x)
   if (inherits(x, "agent_workflow_run")) return(x$checkpoint_dir)
@@ -658,7 +545,7 @@ workflow_from_pipeline <- function(agents) {
 #' @noRd
 .wf_read_log <- function(dir) {
   f <- file.path(dir, "run.jsonl")
-  if (!file.exists(f)) return(tibble::tibble(node = character(0), status = character(0), state_hash = character(0)))
+  if (!file.exists(f)) return(tibble::tibble(step = integer(), node = character()))
   lines <- readLines(f, warn = FALSE)
   keep <- nzchar(trimws(lines))
   # A damaged record must not be read as a shorter run: stop at the first line
@@ -669,15 +556,9 @@ workflow_from_pipeline <- function(agents) {
                    i, f), call. = FALSE)
     })
   })
-  if (!length(recs)) return(tibble::tibble(node = character(0), status = character(0), state_hash = character(0)))
+  if (!length(recs)) return(tibble::tibble(step = integer(), node = character()))
   do.call(rbind, lapply(recs, function(r) tibble::tibble(
+    kind = r$kind %||% "workflow_node", phase = r$phase %||% NA_character_,
     node = r$node %||% NA_character_, status = r$status %||% NA_character_,
-    state_hash = r$state_hash %||% NA_character_, step = r$step %||% NA_integer_)))
-}
-#' @keywords internal
-#' @noRd
-.wf_resolve_node <- function(wf, node_name) {
-  if (node_name %in% names(wf$nodes)) return(node_name)
-  if (identical(node_name, "entry")) return(wf$entry)
-  node_name
+    step = r$step %||% NA_integer_)))
 }

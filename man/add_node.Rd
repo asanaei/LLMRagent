@@ -21,23 +21,26 @@ add_node(
 
 \item{node}{An \code{Agent}, a \verb{function(state)}, or a \code{human_gate()} marker.}
 
-\item{input_key, output_key}{For an agent node: where to read the prompt and
-write the reply in \code{state} (default \code{"input"} / the node name).}
+\item{input_key, output_key}{An agent reads \code{state[[input_key]]} and writes
+its reply to \code{state[[output_key]]}. The defaults are \code{"input"} and the
+node name. The agent uses \code{state$input} when the requested input is
+missing or \code{NULL}, or an empty string if both are missing or \code{NULL}.
+A function can return a list to replace the state. The workflow stores
+a data frame or a single value under \code{output_key}.}
 
-\item{schema}{For an evaluator agent node: a JSON schema; the parsed verdict
-is written to \code{state[[output_key]]}.}
+\item{schema}{Optional JSON schema for an agent node. The node stores
+the parsed reply under \code{output_key}. A parse failure leaves that
+field absent.}
 
 \item{...}{Reserved.}
 }
 \value{
-The workflow, with the node added. The first node added is the entry.
+The workflow with the node added. The first node added runs first.
 }
 \description{
-A node transforms the shared \code{state}. It may be: an \link{Agent} (its \code{reply()} is
-called on \code{state[[input_key]]} and the result written to \code{state[[output_key]]});
-a plain \verb{function(state)} returning the new state; an evaluator (a function or
-\code{Agent} + \code{schema} writing a structured verdict into state, used by
-conditional edges); or a \code{\link[=human_gate]{human_gate()}} (pauses the run for sign-off).
+An agent node calls \verb{$reply()} or, if you supply a schema,
+\verb{$ask_structured()}. A function node receives the whole state.
+A \code{\link[=human_gate]{human_gate()}} node pauses the run for approval.
 }
 \seealso{
 \code{\link[=agent_workflow]{agent_workflow()}}, \code{\link[=add_edge]{add_edge()}}

@@ -3,7 +3,7 @@
 \name{persona_audit}
 \alias{persona_audit}
 \alias{print.persona_audit}
-\title{Audit persona briefs for essentializing language and caricature}
+\title{Check persona briefs for essentializing language and caricature}
 \usage{
 persona_audit(p_or_set, config = NULL, dimensions = NULL)
 
@@ -13,13 +13,12 @@ persona_audit(p_or_set, config = NULL, dimensions = NULL)
 \item{p_or_set}{A \code{\link[=persona_frame]{persona_frame()}}, a \code{\link[=persona_variants]{persona_variants()}} result
 (\code{persona_set}), or a list of \code{persona_frame} objects.}
 
-\item{config}{Optional generative \code{LLMR::llm_config()} for model scoring.
-When \code{NULL} (default), only the lexical layer runs and model scores are
-\code{NA}.}
+\item{config}{Optional \code{\link[LLMR:llm_config]{LLMR::llm_config()}} for model scoring. Without
+it the function leaves both model scores at \code{NA}.}
 
-\item{dimensions}{Optional character vector naming the qualities to score
-(model layer); defaults to caricature, out-group homogeneity, and
-essentialism. Recorded in the judge prompt.}
+\item{dimensions}{Qualities to mention to the judge. The defaults are
+caricature, out-group homogeneity and essentialism. The result
+has the same two score columns for any choice of dimensions.}
 
 \item{x}{A \code{persona_audit}.}
 
@@ -27,30 +26,19 @@ essentialism. Recorded in the judge prompt.}
 }
 \value{
 A tibble of class \code{persona_audit}, one row per persona, with columns
-\code{id}, \code{flag_lexical} (any lexical hit), \code{n_lexical_hits}, \code{caricature_score}
-(0--1 or \code{NA}), \code{essentialism_score} (0--1 or \code{NA}), and \code{notes}.
+\code{id}, \code{flag_lexical} (any matching expression), \code{n_lexical_hits},
+\code{caricature_score} (0--1 or \code{NA}), \code{essentialism_score} (0--1 or \code{NA}),
+and \code{notes}.
 }
 \description{
-Read persona briefs back as text and flag the ways synthetic personas fail
-representationally. Two layers:
+The function checks each brief for a few English expressions such as
+"by nature" and "all women". It can miss stereotypes or flag a quotation.
+Read the text alongside the results.
 }
 \details{
-\itemize{
-\item \strong{Lexical} (always, no model): each brief is scanned against a small
-built-in lexicon of essentializing and demographic-as-destiny patterns.
-A brief that says a demographic \emph{naturally} or \emph{always} thinks something
-is flagged.
-\item \strong{Model} (optional, when \code{config} is a generative \code{LLMR::llm_config()}):
-each brief is scored on caricature and essentialism on a 0--1 scale via
-\code{\link[LLMR:llm_judge]{LLMR::llm_judge()}}. Without a config these scores are \code{NA}. A score the
-judge does not produce, because the call failed or the reply held no
-number in [0, 1], is \code{NA} as well; \code{notes} then gives the reason and
-the function warns, so a failed judge is not read as one that never ran.
-}
-
-The lexical layer is a screening pass, not a proof: a clean scan does not certify a
-brief is unbiased, and a hit may be a false positive in quoted speech. Treat
-the audit as evidence to read, alongside the briefs themselves.
+With \code{config}, \code{\link[LLMR:llm_judge]{LLMR::llm_judge()}} also scores each brief for caricature
+and essentialism. The function warns about missing scores and scores
+outside 0 to 1, returns \code{NA} for them, and gives the reason in \code{notes}.
 }
 \examples{
 set <- persona_variants(
@@ -59,8 +47,8 @@ set <- persona_variants(
 persona_audit(set)
 diagnostics(persona_audit(set))
 \dontrun{
-cfg <- LLMR::llm_config("openai", "gpt-4o-mini")
-persona_audit(set, config = cfg)   # adds model caricature scores
+cfg <- LLMR::llm_config("openai", "gpt-6-luna")
+persona_audit(set, config = cfg)   # scores both qualities
 }
 }
 \seealso{

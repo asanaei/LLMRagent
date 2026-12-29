@@ -19,37 +19,36 @@ run_workflow(
 
 \item{input}{The initial input, placed at \code{state$input}.}
 
-\item{state}{Optional initial state list (merged with \code{input}).}
+\item{state}{Optional initial list. A non-\code{NULL} \code{input} replaces
+\code{state$input}. Use \code{state = list(topic = "Transit")} for \code{state$topic}.}
 
-\item{checkpoint_dir}{Optional directory for checkpoints (state RDS + a
-\code{run.jsonl} event log + a \code{cursor.json}). When \code{NULL}, a temporary directory
-is used so resume/replay still work within the session.}
+\item{checkpoint_dir}{Optional directory for checkpoints (state in RDS
+format, a \code{run.jsonl} event log and a \code{cursor.json}). If \code{NULL}, a
+temporary directory holds the checkpoints for this session.}
 
-\item{max_steps}{Maximum number of steps, counting visits to human gates
-(loop guard).}
+\item{max_steps}{Maximum number of steps, including visits to human gates.}
 
-\item{quiet}{If \code{FALSE}, print one line per node.}
+\item{quiet}{If \code{FALSE}, print progress after successful function and
+agent nodes.}
 
-\item{...}{Passed to agent nodes' \code{reply()}.}
+\item{...}{Arguments to agent nodes' \verb{$reply()} or \verb{$ask_structured()}.}
 }
 \value{
-An object of class \code{agent_workflow_run}: a list with \code{status}
-(\code{"done"}, \code{"paused"}, or \code{"failed"}), \code{state}, \code{checkpoint_dir}, \code{steps}
-(a tibble of node/status/state_hash for the nodes visited in this call),
-(when paused) \code{checkpoint}, and (when failed) \code{error}, the error message.
+An \code{agent_workflow_run} list with \code{status}
+(\code{"done"}, \code{"paused"}, or \code{"failed"}), \code{state}, \code{checkpoint_dir} and \code{steps}
+(a tibble with \code{node} and \code{status} for each visit).
+A paused run also has a \code{checkpoint}. A failed run has an \code{error} message.
 }
 \description{
-Executes the graph from its entry node, threading one explicit \code{state} list,
-writing a checkpoint (state snapshot + event line) after each node. Stops at a
-terminal node (no outgoing edge taken), when a human gate pauses the run, or
-when a node or an edge predicate raises an error, which ends the run as
-\code{"failed"}. Exceeding \code{max_steps} raises \code{llmragent_workflow_error}.
+The workflow starts at the first node. It saves the state on disk
+after each step. A human gate pauses the run for approval. If a node or
+edge condition raises an error, the function returns a failed run.
+Exceeding \code{max_steps} raises \code{llmragent_workflow_error}.
 }
 \details{
-When an edge predicate fails, the node before it has completed and its
-state is saved; the event log records the failed edge separately from the
-node visits, and \code{\link[=resume_workflow]{resume_workflow()}} retries only the edge selection.
+Use \code{\link[=resume_workflow]{resume_workflow()}} to continue a paused or failed run. The saved
+state includes the completed node's work even if an edge raises an error.
 }
 \seealso{
-\code{\link[=resume_workflow]{resume_workflow()}}, \code{\link[=fork_workflow]{fork_workflow()}}, \code{\link[=replay_run]{replay_run()}}
+\code{\link[=resume_workflow]{resume_workflow()}}, \code{\link[=fork_workflow]{fork_workflow()}}
 }

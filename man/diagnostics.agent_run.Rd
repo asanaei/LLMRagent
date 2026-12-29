@@ -3,7 +3,7 @@
 \name{diagnostics.agent_run}
 \alias{diagnostics.agent_run}
 \alias{diagnostics.Agent}
-\title{Machine-readable diagnostics for an agent run}
+\title{Summarize an agent run}
 \usage{
 \method{diagnostics}{agent_run}(x, ...)
 
@@ -19,41 +19,40 @@
 A one-row tibble with the following columns.
 \describe{
 \item{\code{run_id}, \code{kind}}{Run identifier and kind.}
-\item{\code{n_calls}, \code{n_ok}, \code{n_failed}, \code{ok_rate}}{Stored call counts and success rate.}
+\item{\code{n_calls}, \code{n_ok}, \code{n_failed}, \code{ok_rate}}{
+Call counts and success rate.}
 \item{\code{n_truncated}, \code{n_filtered}}{Counts of recorded finish reasons.}
-\item{\code{tokens_sent}, \code{tokens_received}, \code{tokens_total}, \code{reasoning_tokens}}{Sums of reported counts.}
+\item{\code{tokens_sent}, \code{tokens_received}, \code{tokens_total},
+\code{reasoning_tokens}}{
+Token sums from \code{\link[LLMR:llm_usage]{LLMR::llm_usage()}}.}
 \item{\code{n_tool_calls}}{Rows in the tool view.}
 \item{\code{n_blocked}}{Events with status \code{"blocked"} or \code{"stopped"}.}
 \item{\code{duration_s}}{Sum of available call durations in seconds.}
-\item{\code{manifest_hash}}{Study manifest hash, or \code{NA} when unavailable.}
 \item{\code{n_unknown_tokens}}{Calls whose sent, received, or total count
 is missing, as defined by \code{\link[LLMR:llm_usage]{LLMR::llm_usage()}}.}
 }
 }
 \description{
-Returns the small set of health numbers behind an \link{agent_run}: call counts,
-token totals, tool and blocked-event counts, summed call durations, and the
-study's \code{manifest_hash}. Token and outcome figures are read through
-\code{\link[LLMR:llm_usage]{LLMR::llm_usage()}} over the run's call-level rows, so they match the rest of
-the LLMR ecosystem.
+\code{n_calls} counts rows in the call table. Check \code{n_unknown_tokens} before
+reading a zero as no usage. It counts rows with missing token counts.
+\code{\link[LLMR:llm_usage]{LLMR::llm_usage()}} fills in a missing total when it has both the input
+and output counts. It excludes skipped rows from \code{n_unknown_tokens}.
+\code{\link[LLMR:llm_mutate]{LLMR::llm_mutate()}} can send several rows in one request and record
+token counts once for the group. \code{n_unknown_tokens} skips rows marked
+as the second or later row in that request (\code{rowpack_row > 1}).
 }
 \details{
-Token sums omit missing values, and \code{n_unknown_tokens} counts the calls,
-failed ones included, whose sent, received, or total count is missing (a
-total counts as known when both parts are), so a sum of zero with a
-positive \code{n_unknown_tokens} does not mean that nothing was used. Skipped
-rows and batch follow-on rows are not counted. When a level of the
-run cannot be read, the figures that depend on it are \code{NA} and a warning
-names the level and the reason; the other figures are still computed. A run
-with no calls has zero counts and sums. \code{duration_s} adds the recorded call
-durations rather than measuring elapsed time, and is \code{NA} when calls exist
-but none recorded a duration. An agent's own accounting (\code{agent$usage()})
-can include tool-loop rounds, compactions, and embedding operations that
-have no call row, so the two need not agree.
+If a table cannot be read, the function warns and gives \code{NA} for the
+figures that depend on it. An empty call table gives zero calls and
+zero token totals. The success rate is \code{NA}.
+\code{duration_s} adds the recorded call durations. It is \code{NA} if no call
+reported a duration and the table has at least one call.
+An agent's \verb{$usage()} also counts calls to summarize or search \link{memory}.
+These calls appear only in the event table.
 }
 \examples{
 a <- agent("Aria", LLMR::llm_config("groq", "openai/gpt-oss-20b"), quiet = TRUE)
-diagnostics(a)   # no calls yet: zero counts and sums
+diagnostics(a)
 
 \dontrun{
 a$chat("Hello")
@@ -61,5 +60,5 @@ diagnostics(a)
 }
 }
 \seealso{
-\code{\link[=report]{report()}}, \code{\link[LLMR:llm_usage]{LLMR::llm_usage()}}, \code{\link[=agent_manifest]{agent_manifest()}}
+\code{\link[=report]{report()}}, \code{\link[LLMR:llm_usage]{LLMR::llm_usage()}}
 }

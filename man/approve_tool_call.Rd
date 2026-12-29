@@ -13,9 +13,8 @@ approve_tool_call(
 \arguments{
 \item{checkpoint}{A \code{llmragent_checkpoint}.}
 
-\item{decision}{\code{"approve"} (run the tool as requested), \code{"reject"} (skip it;
-the model is told the call was denied), or \code{"edit"} (run it with
-\code{edit}-modified arguments).}
+\item{decision}{Use \code{"approve"} to run the tool, \code{"reject"} to tell
+the model the call was denied, or \code{"edit"} to replace the arguments.}
 
 \item{edit}{For \code{decision = "edit"}, the replacement argument list.}
 }
@@ -23,20 +22,16 @@ the model is told the call was denied), or \code{"edit"} (run it with
 The checkpoint with the decision recorded.
 }
 \description{
-When a run pauses at an approval-gated tool, it surfaces a checkpoint (the
-\code{checkpoint} field of the \code{llmragent_pending_approval} condition, or the
-object returned by \code{human_gate()} in batch mode). Inspect
-\code{checkpoint$pending} (the tool name, the parsed arguments, the argument text
-as the model sent it, and an argument hash), or print the checkpoint, then
-record a decision with this function and continue with \code{\link[=resume_run]{resume_run()}}.
+When a tool requires approval, the agent raises
+\code{llmragent_pending_approval}. Its \code{checkpoint} field holds the proposed
+call. Inspect \code{checkpoint$pending} for the tool name and arguments.
+Record one decision and pass the result to \code{\link[=resume_run]{resume_run()}}.
 }
 \details{
-The loop never pauses for a call whose arguments are not a JSON object; it
-returns an error result to the model instead, as \code{LLMR::call_llm_tools()}
-does. A checkpoint saved by an earlier version can still hold such a call.
-Approving it is an error, since the tool would run without the arguments the
-model meant to send; reject it, or supply the arguments with
-\code{decision = "edit"}.
+Each decision covers one call with the saved arguments and tool policy.
+A change to the call or tools requires another decision.
+The agent skips calls with invalid arguments. If a checkpoint contains
+such a call, reject it or supply the arguments with \code{decision = "edit"}.
 }
 \seealso{
 \code{\link[=human_gate]{human_gate()}}, \code{\link[=resume_run]{resume_run()}}, \code{\link[=agent_tool]{agent_tool()}}

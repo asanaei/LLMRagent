@@ -1,28 +1,13 @@
-# 00_package.R ----------------------------------------------------------------
-
-#' LLMRagent: agents, multi-agent conversations, and agent experiments
+#' Language model agents for research
 #'
-#' LLMRagent builds on LLMR's provider layer to provide:
+#' Create an [agent()] with a model configuration from [LLMR::llm_config()].
+#' Use [conversation()] for a shared discussion or [interview()] for a
+#' series of questions. [agent_experiment()] repeats a procedure across
+#' conditions and keeps a result or an error for each replication.
 #'
-#' - [agent()]: an agent with a persona and an LLMR model config. It calls
-#'   native tools, keeps memory, holds to a budget, and can stream replies
-#'   with `chat(stream = TRUE)`.
-#' - [agent_as_tool()]: expose an agent as a tool, so other agents can
-#'   delegate to it; this is the primitive behind supervisor/specialist
-#'   hierarchies.
-#' - [agent_pipeline()]: run text through a fixed chain of specialists,
-#'   keeping every intermediate product.
-#' - [conversation()]: multi-agent conversations over a shared, attributed
-#'   transcript, with turn-taking policies and stop rules; presets
-#'   [debate()], [focus_group()], [interview()], and [deliberate()].
-#' - [agent_experiment()]: factorial designs over conditions and replications,
-#'   run sequentially or in parallel, returning one tidy results frame.
-#' - [agent_fanout_synthesis()]: an orchestrator that uses one strong model to
-#'   plan and synthesize while many cheap models draft answers in parallel.
-#'
-#' Every run yields a tidy transcript and a trace of calls, tokens, and
-#' timings. Combine with `LLMR::llm_log_enable()` for a complete per-call
-#' audit file.
+#' [as_agent_run()] collects a study's records for [diagnostics()] and
+#' [report()]. Call [LLMR::llm_log_enable()] before the study to record
+#' the messages and the provider's replies.
 #'
 #' @keywords internal
 #' @importFrom rlang %||%
@@ -31,30 +16,63 @@
 
 utils::globalVariables(c("speaker", "turn", "text"))
 
-# Internal: render a conversation transcript as readable dialogue. Retained for
-# third-person / analysis surfaces (moderator next-speaker choice, judge
-# verdicts, summaries) and for the "flat" message mode.
+# Render dialogue for moderator and judge calls, summaries, and flat messages.
 .render_dialogue <- function(transcript) {
   if (!nrow(transcript)) return("")
   paste(sprintf("%s: %s", transcript$speaker, transcript$text), collapse = "\n\n")
 }
 
-# The conversation message mode. "roleflip" (default) renders each speaker's own
-# prior turns as assistant messages and others as labeled user messages, via
-# LLMR's provider-safe builder; this is what reduces self-repetition. "flat"
-# reproduces the legacy single-user-message behavior (the whole transcript
-# pasted into one user turn). Settable for experiments via
-# options(LLMRagent.msg_mode = "flat") or per call.
+# Validate replacements before the first call. Only slots in the original
+# entry are available, and text inserted into a slot is never parsed again.
+.prompt_slot <- "\\{\\{[^{}]*\\}\\}"
+
+.prompt_templates <- function(overrides, ...) {
+  defaults <- list(...)
+  if (is.null(overrides) || identical(overrides, list())) return(defaults)
+  keys <- names(overrides)
+  if (!is.list(overrides) || is.null(keys) || anyNA(keys) ||
+      any(!nzchar(keys)) || anyDuplicated(keys)) {
+    stop("`prompt_templates` must be a named list with unique names.", call. = FALSE)
+  }
+  slots <- function(s) regmatches(s, gregexpr(.prompt_slot, s))[[1]]
+  for (key in keys) {
+    if (!key %in% names(defaults))
+      stop("Unknown template '", key, "'. Choose from ",
+           paste(names(defaults), collapse = ", "), ".", call. = FALSE)
+    value <- overrides[[key]]
+    if (!is.character(value) || length(value) != 1L || is.na(value))
+      stop("Template '", key, "' must be one string.", call. = FALSE)
+    unknown <- setdiff(slots(value), slots(defaults[[key]]))
+    if (length(unknown))
+      stop("Unknown placeholder ", unknown[1], " in template '", key, "'.",
+           call. = FALSE)
+    defaults[[key]] <- unname(value)
+  }
+  defaults
+}
+
+.prompt_text <- function(template, ...) {
+  matches <- gregexpr(.prompt_slot, template)
+  slots <- regmatches(template, matches)[[1]]
+  keys <- substring(slots, 3L, nchar(slots) - 2L)
+  values <- list(...)
+  regmatches(template, matches) <- list(vapply(keys, function(k)
+    paste0(values[[k]]), character(1)))
+  template
+}
+
+.dialogue_heading <- "Dialogue so far:"
+
+# "roleflip" renders the speaker's earlier turns as assistant messages and
+# other speakers' turns as labeled user messages. "flat" puts the transcript
+# in one user message.
 .msg_mode <- function(mode = NULL) {
   m <- mode %||% getOption("LLMRagent.msg_mode", "roleflip")
   m <- match.arg(as.character(m), c("roleflip", "flat"))
   m
 }
 
-# Run `code` with the message mode resolved and pinned for the duration. A
-# `msg_mode` argument on a public conversation function passes through here:
-# NULL keeps the caller's global option (or the "roleflip" default); an explicit
-# value overrides it for this run only, then the previous option is restored.
+# A supplied message mode overrides the session setting for this call.
 .with_msg_mode <- function(msg_mode, code) {
   resolved <- .msg_mode(msg_mode)
   old <- getOption("LLMRagent.msg_mode")
@@ -63,18 +81,14 @@ utils::globalVariables(c("speaker", "turn", "text"))
   force(code)
 }
 
-# Internal: build the message list for `speaker`'s next turn from the shared
-# transcript. `sys` is the persona + role instruction (-> system); `turn` is the
-# trailing "your turn" / current-question cue (-> final user turn). In "flat"
-# mode it reproduces the legacy c(system=, user="Dialogue so far:\n...") shape;
-# in "roleflip" mode it delegates to LLMR::transcript_as_messages(). All
-# role-flip / coalesce / sanitize logic lives in LLMR.
+# The persona and role go in the system message. The current turn cue goes
+# in the last user message.
 .dialogue_messages <- function(transcript, speaker, sys = NULL, turn = NULL,
-                               mode = NULL) {
+                               mode = NULL, heading = .dialogue_heading) {
   mode <- .msg_mode(mode)
   if (identical(mode, "flat")) {
     usr <- if (nrow(transcript)) {
-      paste0("Dialogue so far:\n\n", .render_dialogue(transcript),
+      paste0(heading, "\n\n", .render_dialogue(transcript),
              if (!is.null(turn)) paste0("\n\n", turn) else "")
     } else {
       turn %||% ""
@@ -92,7 +106,6 @@ utils::globalVariables(c("speaker", "turn", "text"))
   }
 }
 
-# Internal: one place to validate llm_config arguments.
 .check_config <- function(config, arg = "config") {
   if (!inherits(config, "llm_config")) {
     stop(sprintf("`%s` must be an LLMR::llm_config() object.", arg), call. = FALSE)
@@ -100,8 +113,7 @@ utils::globalVariables(c("speaker", "turn", "text"))
   invisible(config)
 }
 
-# Internal: validate that a config is for embeddings (mirrors LLMR's
-# inference: explicit embedding flag, or "embedding" in the model name).
+# Like LLMR, recognize an embedding config by its flag or model name.
 .check_embed_config <- function(config, arg = "embed_config") {
   .check_config(config, arg)
   is_embed <- isTRUE(config$embedding) ||
@@ -116,7 +128,6 @@ utils::globalVariables(c("speaker", "turn", "text"))
   invisible(config)
 }
 
-# Internal: NA-safe integer add for token accounting.
 .add_na0 <- function(a, b) {
   b <- suppressWarnings(as.integer(b %||% 0L))
   if (length(b) != 1L || is.na(b)) b <- 0L

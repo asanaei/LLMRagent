@@ -1,169 +1,176 @@
 ---
-title: "LLMRagent in 10 minutes"
+title: "Getting started with LLMRagent"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{LLMRagent in 10 minutes}
+  %\VignetteIndexEntry{Getting started with LLMRagent}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r, include=FALSE}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
-)
+```{r options, include=FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+live <- identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
 ```
 
-An agent is three things: a model (an `LLMR::llm_config()`), a persona (a
-system prompt), and machinery around them: memory, tools, and budgets. This
-vignette builds one of each component. Examples use `gpt-oss-20b` on Groq; set `GROQ_API_KEY` and `LLMRAGENT_RUN_VIGNETTES=true` to run them. If you do not have a key, follow [Set up a model](https://asanaei.github.io/LLMR/articles/setup.html).
+An agent uses a language model to answer in a role you specify. For example,
+a survey researcher can check whether a question asks about two things at
+once.
+
+Creating an agent needs no key. To ask it a question, set `GROQ_API_KEY` as
+described in [Set up a model](https://asanaei.github.io/LLMR/articles/setup.html).
+To run the model calls when knitting these articles, also set
+`LLMRAGENT_RUN_VIGNETTES=true`. The provider may charge for those calls.
 
 ```{r setup}
 library(LLMRagent)
-cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.7)
-```
 
-## A first agent
-
-```{r first}
-ada <- agent(
-  "Ada", cfg,
-  persona = "You are Ada, a meticulous statistician. Answer in one or two sentences."
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+pilot <- agent(
+  "Pilot", cfg,
+  persona = "You design surveys. Explain wording problems in plain language.",
+  budget = budget(max_calls = 2)
 )
-ada$chat("What is overfitting?")
-ada$chat("How would I detect it in practice?")   # remembers the thread
-ada$usage()
+pilot
 ```
 
-`chat()` is stateful: the agent keeps its own memory (last 40 messages by
-default; see `?memory` for summarizing and retrieval policies). `reply()` is
-the stateless sibling, used internally by conversations. For long answers,
-`chat(stream = TRUE)` prints tokens as they are generated:
+## Ask a follow-up question
 
-```{r stream}
-ada$chat("Explain cross-validation to a newcomer, in one paragraph.",
-         stream = TRUE)
+`$chat()` prints the answer unless you set `quiet = TRUE` on the agent.
+It returns the text invisibly. The agent adds a completed exchange to
+memory and uses the last 40 messages by default.
+
+```{r first, eval=live}
+pilot$chat("What is hard to answer about 'Is the bus service cheap and reliable?'")
+pilot$chat("Split that item into two questions with the same response scale.")
+pilot$transcript()
+pilot$usage()
 ```
 
-## Tools with declared powers
+`$reply()` returns text without reading or changing chat memory. Use it
+to ask the same question about each item in a survey. For a long chat
+answer, `$chat(..., stream = TRUE)` prints text as it arrives. Agents
+with tools warn and use the ordinary tool loop instead.
 
-`agent_tool()` exposes an R function and records what kind of effect it may
-have. The agent decides when to call it; LLMRagent executes the call and feeds
-the result back. This lookup declares read access and a five-call ceiling.
-
-```{r tools}
-lookup_gdp <- agent_tool(
-  function(country) {
-    gdp <- c(chile = 335, uruguay = 81, bolivia = 47)  # USD bn, illustrative
-    val <- gdp[tolower(country)]
-    if (is.na(val)) "unknown" else paste0("$", val, " billion")
-  },
-  name = "lookup_gdp",
-  description = "Look up a country's GDP in USD billions.",
-  parameters = list(country = list(type = "string", description = "Country name")),
-  required = "country",
-  side_effects = "read",
-  max_calls = 5L
-)
-
-analyst <- agent("Analyst", cfg, tools = lookup_gdp,
-                 persona = "A careful economic analyst. Use tools for any figure.")
-analyst$chat("Compare the GDPs of Chile and Uruguay using the lookup tool.")
-analyst$trace()   # every model call and tool call, with tokens and timing
+```{r writer}
+writer <- agent("Writer", cfg, persona = "Write short survey questions.")
 ```
 
-## Budgets: call ceilings and recorded-use gates
+```{r stream, eval=live}
+writer$chat("Suggest a question about bus fares.", stream = TRUE)
+```
 
-The call and tool counters are checked before each actual model round or tool
-execution. Token and elapsed-time limits stop the next round after recorded use
-reaches the gate. A refusal raises a typed error.
+## Set a budget
+
+The pilot can make two model calls. A third raises
+`llmragent_budget_error`. You can check the error without sending
+anything by starting with a budget of zero.
 
 ```{r budgets}
-frugal <- agent("Frugal", cfg, budget = budget(max_calls = 2))
-frugal$chat("one")
-frugal$chat("two")
-tryCatch(frugal$chat("three"),
-         llmragent_budget_error = function(e) "stopped by budget, as designed")
+limited <- agent("Pilot", cfg, budget = budget(max_calls = 0))
+tryCatch(limited$chat("Check this question."),
+         llmragent_budget_error = function(e) conditionMessage(e))
+limited$trace()[, c("event", "note")]
 ```
 
-## Structured answers
+Each model round in a tool loop counts toward `max_calls`. The agent checks
+`max_tokens` against reported usage before the next round, so one reply can
+take the total past the limit. Check `$usage()$n_unknown_usage` for missing
+counts. `max_seconds` includes time spent waiting for approval.
 
-```{r structured}
+## Get a field you can tabulate
+
+`$ask_structured()` asks for a reply that follows a JSON schema. It skips
+chat memory and the agent's tools. It returns a list, or `NULL` if it
+cannot parse the answer. The response stays in `$last_response`.
+
+```{r schema}
 schema <- list(
   type = "object",
-  properties = list(stance = list(type = "string",
-                                  enum = list("support", "oppose", "unsure")),
-                    reason = list(type = "string")),
-  required = list("stance", "reason")
-)
-ada$ask_structured("Should small samples use t or z intervals?", schema)
-```
-
-## Agents calling agents
-
-`agent_as_tool()` turns an agent into a tool, so another agent can consult
-it. The supervisor decides for itself when to delegate; each consultation
-runs on the specialist's own meter (its `usage()`, its `budget()`).
-
-```{r delegation}
-stat <- agent("Stat", cfg,
-              persona = "A PhD statistician. Precise about assumptions.")
-hist <- agent("Hist", cfg,
-              persona = "An economic historian. Institutional context.")
-
-lead <- agent("Lead", cfg,
-              persona = "A research lead. Consult specialists, then synthesize.",
-              tools = list(agent_as_tool(stat), agent_as_tool(hist)))
-
-lead$chat("Crime fell while policing budgets rose, across many cities.
-           What would it take to argue causality?")
-stat$usage()   # the consultation showed up here
-```
-
-## Pipelines: a fixed sequence of specialists
-
-When the routing is fixed rather than model-chosen, chain agents with
-`agent_pipeline()`: each stage transforms the previous stage's output, and
-every intermediate product is kept.
-
-```{r pipeline}
-run <- agent_pipeline(
-  list(
-    agent("Extractor", cfg, persona =
-      "Extract every factual claim as a numbered list. Nothing else."),
-    agent("Checker", cfg, persona =
-      "Mark each numbered claim VERIFIABLE or VAGUE, one line each."),
-    agent("Editor", cfg, persona =
-      "Rewrite the original passage keeping only VERIFIABLE claims.")
+  properties = list(
+    double_barreled = list(type = "boolean"),
+    reason = list(type = "string")
   ),
-  input = "Our app doubled retention, won three design awards, and users love it."
+  required = list("double_barreled", "reason")
 )
+```
+
+```{r structured, eval=live}
+check <- writer$ask_structured(
+  "Does this item ask two things at once? Is bus service cheap and reliable?",
+  schema
+)
+check
+```
+
+## Recall earlier messages
+
+`memory_recall()` uses embeddings to find older messages related to the
+current question. With this configuration, llama.cpp computes the embeddings
+on your computer. The chat model on Groq still receives the selected text.
+
+```{r recall}
+emb <- LLMR::llm_config("llamacpp", "bge-m3", embedding = TRUE)
+interviewer <- agent("Interviewer", cfg, memory = memory_recall(emb, k = 2))
+```
+
+The first search happens once memory holds more than six messages by
+default. At an interactive console LLMR asks before downloading missing
+files. For a script, install them first with `LLMR::llm_local_install("bge-m3")`.
+Each embedding operation counts toward `max_calls`.
+
+## Consult a specialist
+
+`agent_as_tool()` lets the lead decide whether to consult another agent.
+The specialist receives the question the lead sends. Its model calls count
+against its own budget.
+
+```{r specialists}
+stat <- agent("Stat", cfg, persona = "Check sampling assumptions.")
+lead <- agent("Lead", cfg, tools = list(agent_as_tool(stat)))
+```
+
+```{r delegation, eval=live}
+lead$chat("Consult Stat. Who might a bus survey at rush hour miss?")
+stat$usage()
+```
+
+## Use a fixed order
+
+`agent_pipeline()` passes each reply to the next agent. The last agent
+receives only the preceding reply, so the first agent needs to include
+the question in its answer.
+
+```{r pipeline, eval=live}
+run <- agent_pipeline(
+  list(writer, stat),
+  input = "Write a question for a survey of bus riders at rush hour.
+           Include the time and place of the survey."
+)
+run$steps
 run$output
-run$steps      # step, agent, input, output -- the complete step record
 ```
 
-## A two-agent conversation
+## Share a conversation
 
-Conversations run over a shared, speaker-attributed transcript: every agent
-sees the full dialogue each turn, and the transcript comes back as a tidy
-tibble, ready for text analysis.
+`conversation()` gives each speaker the transcript so far. The agents
+take turns in list order by default. The transcript has columns `turn`,
+`speaker` and `text`.
 
-```{r conversation}
-rosa <- agent("Rosa", cfg, persona = "A pragmatic city planner. Concrete and brief.")
-hugo <- agent("Hugo", cfg, persona = "A skeptical economist. Numbers first. Brief.")
-
-conv <- conversation(
-  list(rosa, hugo),
-  topic = "Should the city pedestrianize its center?",
+```{r conversation, eval=live}
+discussion <- conversation(
+  list(writer, stat),
+  topic = "How should the city survey occasional bus riders?",
   max_turns = 4,
-  instruction = "At most three sentences per turn."
+  instruction = "Use at most two sentences per turn."
 )
-conv$transcript
+discussion$transcript
 ```
 
-From here: `vignette("designed-conversations")` tours the ready-made study
-formats (debates, focus groups, interviews, deliberations);
-`vignette("deliberation-experiment")` runs a complete factorial study with
-`agent_experiment()`; and `vignette("fanout-synthesis")` shows strong-plus-cheap
-model orchestration with `agent_fanout_synthesis()`. For a per-call record of
-everything an agent did, turn on `LLMR::llm_log_enable()` before running.
+With `turn_policy = "moderator"`, supply a moderator agent to pick
+each speaker. If the moderator fails to name an eligible speaker, the
+function warns, draws one at random and records a `fallback` event.
+
+See `vignette("designed-conversations")` for interviews and group decisions.
+For tools that need your approval, see
+`vignette("governed-tools-and-human-review")`.
+See `vignette("study-records")` to save a run and read its model calls.

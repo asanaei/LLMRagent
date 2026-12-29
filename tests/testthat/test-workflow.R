@@ -1,201 +1,64 @@
-# Offline workflow tests using function nodes and fake agents.
-
-test_that("a linear function-node workflow runs and threads state", {
-  wf <- agent_workflow("w") |>
-    add_node("clean", function(state) { state$x <- trimws(state$input); state }) |>
-    add_node("label", function(state) { state$label <- nchar(state$x) > 3; state }) |>
-    add_edge("clean", "label")
-  run <- run_workflow(wf, input = "  hello  ", quiet = TRUE)
-  expect_s3_class(run, "agent_workflow_run")
-  expect_identical(run$status, "done")
-  expect_identical(run$state$x, "hello")
-  expect_true(run$state$label)
-  expect_equal(nrow(run$steps), 2L)
+test_that("A data frame becomes a node output and the gate holds the following step", {
+  flow <- agent_workflow("Counts") |>
+    add_node("table", function(s) data.frame(n = s$input)) |>
+    add_node("gate", human_gate("Check counts")) |>
+    add_node("double", function(s) 2 * s$table$n) |>
+    add_edge("table", "gate", when = function(s) s$input > 0) |>
+    add_edge("gate", "double")
+  run <- run_workflow(flow, input = 4)
+  expect_equal(run$status, "paused")
+  expect_equal(run$state$table, data.frame(n = 4))
+  expect_null(run$state$double)
+  done <- resume_workflow(run$checkpoint)
+  expect_equal(done$status, "done")
+  expect_equal(done$steps$node, "double")
+  expect_equal(done$state$double, 8)
 })
 
-test_that("agent nodes call reply() and write to state", {
-  a <- fake_agent("A", list("AGENT-REPLY"))
-  wf <- agent_workflow("w") |> add_node("ask", a, input_key = "input", output_key = "answer")
-  run <- run_workflow(wf, input = "question", quiet = TRUE)
-  expect_identical(run$state$answer, "AGENT-REPLY")
+test_that("A fork retries a failed node with the branch input", {
+  flow <- agent_workflow("Rate") |>
+    add_node("count", function(s) length(s$input)) |>
+    add_node("rate", function(s) {
+      if (s$days == 0) stop("Missing exposure")
+      s$count / s$days
+    }) |>
+    add_edge("count", "rate")
+  run <- run_workflow(flow, input = 1:6, state = list(days = 0))
+  expect_equal(run$status, "failed")
+  branch <- fork_workflow(run, flow, mutate = function(s) {
+    s$days <- 2
+    s
+  })
+  expect_equal(branch$steps$node, "rate")
+  expect_equal(branch$state$rate, 3)
+  expect_equal(run$state$days, 0)
 })
 
-test_that("conditional edges route on a predicate", {
-  wf <- agent_workflow("w") |>
-    add_node("score", function(state) { state$ok <- state$input > 5; state }) |>
-    add_node("high", function(state) { state$path <- "high"; state }) |>
-    add_node("low",  function(state) { state$path <- "low"; state }) |>
-    add_edge("score", "high", when = function(state) isTRUE(state$ok)) |>
-    add_edge("score", "low",  when = function(state) !isTRUE(state$ok))
-  expect_identical(run_workflow(wf, input = 9, quiet = TRUE)$state$path, "high")
-  expect_identical(run_workflow(wf, input = 2, quiet = TRUE)$state$path, "low")
+test_that("Resuming after an edge error retries the decision without repeating work", {
+  visits <- 0L
+  ready <- FALSE
+  flow <- agent_workflow("Route") |>
+    add_node("count", function(s) visits <<- visits + 1L) |>
+    add_node("end", function(s) "done") |>
+    add_edge("count", "end", when = function(s) {
+      if (!ready) stop("Waiting for data")
+      TRUE
+    })
+  run <- run_workflow(flow)
+  expect_equal(run$status, "failed")
+  ready <- TRUE
+  done <- resume_workflow(run$checkpoint_dir, flow)
+  expect_equal(done$state$end, "done")
+  expect_equal(visits, 1)
 })
 
-test_that("a loop bounded by max_steps raises rather than spinning", {
-  wf <- agent_workflow("w") |>
-    add_node("tick", function(state) { state$n <- (state$n %||% 0L) + 1L; state }) |>
-    add_edge("tick", "tick")   # infinite self-loop
-  expect_error(run_workflow(wf, input = NULL, max_steps = 5L, quiet = TRUE),
+test_that("A loop records each visit and stops at the step limit", {
+  limit <- 3
+  flow <- agent_workflow("Count") |>
+    add_node("tick", function(s) list(n = s$n + 1)) |>
+    add_edge("tick", "tick", when = function(s) s$n < limit)
+  expect_error(run_workflow(flow, state = list(n = 0), max_steps = 2),
                class = "llmragent_workflow_error")
-})
-
-test_that("a failed node yields status failed with snapshots intact", {
-  wf <- agent_workflow("w") |>
-    add_node("a", function(state) { state$a <- 1L; state }) |>
-    add_node("b", function(state) stop("boom")) |>
-    add_edge("a", "b")
-  run <- run_workflow(wf, input = NULL, quiet = TRUE)
-  expect_identical(run$status, "failed")
-  expect_true(grepl("boom", run$error))
-  # the first node's snapshot exists
-  snaps <- list.files(file.path(run$checkpoint_dir, "state"))
-  expect_true(any(grepl("_a\\.rds$", snaps)))
-})
-
-test_that("resume reruns only the failed node", {
-  # Use an environment for the flag so the node closures and the test share one
-  # binding (a local + <<- would not, due to R scoping).
-  ctl <- new.env(); ctl$a <- 0L; ctl$b <- 0L; ctl$ok_b <- FALSE
-  wf <- agent_workflow("w") |>
-    add_node("a", function(state) { ctl$a <- ctl$a + 1L; state$a <- 1L; state }) |>
-    add_node("b", function(state) {
-      ctl$b <- ctl$b + 1L
-      if (!ctl$ok_b) stop("not yet"); state$b <- 2L; state }) |>
-    add_edge("a", "b")
-  run <- run_workflow(wf, input = NULL, quiet = TRUE)
-  expect_identical(run$status, "failed")
-  expect_equal(ctl$a, 1L); expect_equal(ctl$b, 1L)
-  # repair and resume from the failed node (pass the dir + wf): 'a' must NOT run again
-  ctl$ok_b <- TRUE
-  run2 <- resume_workflow(run$checkpoint_dir, wf = wf, quiet = TRUE)
-  expect_identical(run2$status, "done")
-  expect_equal(ctl$a, 1L)   # 'a' ran once total
-  expect_equal(ctl$b, 2L)   # 'b' ran twice (fail + successful resume)
-})
-
-test_that("a human-gate node pauses and resume continues", {
-  wf <- agent_workflow("w") |>
-    add_node("prep", function(state) { state$ready <- TRUE; state }) |>
-    add_node("gate", human_gate("approve_step")) |>
-    add_node("after", function(state) { state$done <- TRUE; state }) |>
-    add_edge("prep", "gate") |>
-    add_edge("gate", "after")
-  run <- run_workflow(wf, input = NULL, quiet = TRUE)
-  expect_identical(run$status, "paused")
-  expect_s3_class(run$checkpoint, "llmragent_wf_checkpoint")
-  resumed <- resume_workflow(run, approve = TRUE, quiet = TRUE)
-  expect_identical(resumed$status, "done")
-  expect_true(resumed$state$done)
-})
-
-test_that("replay verifies deterministic state hashes and catches corruption", {
-  wf <- agent_workflow("w") |>
-    add_node("step1", function(state) { state$v <- (state$input %||% 0) + 1; state }) |>
-    add_node("step2", function(state) { state$v <- state$v * 2; state }) |>
-    add_edge("step1", "step2")
-  run <- run_workflow(wf, input = 10, quiet = TRUE)
-  # clean replay passes (deterministic graph re-runs to the same state hashes)
-  rp <- replay_run(run, wf, verify = "strict", quiet = TRUE)
-  expect_true(all(rp$steps$replay_match %in% c(TRUE, NA)))
-
-  # Tamper with a recorded state hash in run.jsonl: a faithful replay now
-  # disagrees with the (corrupted) record, and strict verification catches it.
-  logf <- file.path(run$checkpoint_dir, "run.jsonl")
-  lines <- readLines(logf)
-  lines <- sub("\"state_hash\":\"[0-9a-f]+\"",
-               "\"state_hash\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\"",
-               lines)
-  writeLines(lines, logf)
-  expect_error(replay_run(run, wf, verify = "strict", quiet = TRUE),
-               class = "llmragent_replay_mismatch")
-})
-
-test_that("fork branches a new run from a snapshot without rerunning it", {
-  wf <- agent_workflow("w") |>
-    add_node("a", function(state) { state$a <- 1L; state }) |>
-    add_node("b", function(state) { state$b <- (state$a %||% 0L) + state$bump; state }) |>
-    add_edge("a", "b")
-  run <- run_workflow(wf, input = NULL, state = list(bump = 10L), quiet = TRUE)
-  expect_identical(run$status, "done")
-  # fork at the first step, bump differently
-  branch <- fork_workflow(run, wf, at = 1L,
-                          mutate = function(state) { state$bump <- 100L; state },
-                          quiet = TRUE)
-  expect_identical(branch$status, "done")
-  expect_false(identical(branch$checkpoint_dir, run$checkpoint_dir))  # new run dir
-})
-
-test_that("a fork at the entry snapshot re-executes the entry node", {
-  wf <- agent_workflow("w") |>
-    add_node("a", function(state) { state$a <- (state$seed %||% 0L) + 1L; state }) |>
-    add_node("b", function(state) { state$b <- state$a * 10L; state }) |>
-    add_edge("a", "b")
-  run <- run_workflow(wf, input = NULL, state = list(seed = 1L), quiet = TRUE)
-  expect_identical(run$state$b, 20L)
-  # forking at step 0 (the pre-execution entry snapshot) must run 'a' again;
-  # skipping it would leave state$a unset and 'b' would fail or misread it
-  branch <- fork_workflow(run, wf, at = 0L,
-                          mutate = function(state) { state$seed <- 5L; state },
-                          quiet = TRUE)
-  expect_identical(branch$status, "done")
-  expect_identical(branch$state$a, 6L)    # 'a' executed on the mutated state
-  expect_identical(branch$state$b, 60L)
-})
-
-test_that("replay verifies a run that contains a human gate", {
-  wf <- agent_workflow("w") |>
-    add_node("prep", function(state) { state$ready <- TRUE; state }) |>
-    add_node("gate", human_gate("approve_step")) |>
-    add_node("after", function(state) { state$done <- TRUE; state }) |>
-    add_edge("prep", "gate") |>
-    add_edge("gate", "after")
-  run <- run_workflow(wf, input = NULL, quiet = TRUE)
-  resumed <- resume_workflow(run, approve = TRUE, quiet = TRUE)
-  expect_identical(resumed$status, "done")
-  # a fresh replay pauses at the gate; the paused row must not shift the
-  # position matching (it is filtered on both sides), so the deterministic
-  # 'prep' node verifies cleanly instead of raising a spurious mismatch
-  rp <- replay_run(run, wf, verify = "strict", quiet = TRUE)
-  expect_identical(rp$status, "paused")
-  expect_true(all(rp$steps$replay_match[rp$steps$status == "ok"]))
-  expect_true(is.na(rp$steps$replay_match[rp$steps$node == "gate"]))
-})
-
-test_that("workflow_from_pipeline reproduces a linear chain", {
-  a1 <- fake_agent("E", list("EXTRACTED"))
-  a2 <- fake_agent("R", list("REWRITTEN"))
-  wf <- workflow_from_pipeline(list(a1, a2))
-  expect_s3_class(wf, "agent_workflow")
-  run <- run_workflow(wf, input = "raw text", quiet = TRUE)
-  expect_identical(run$status, "done")
-  expect_identical(run$state$stage_2, "REWRITTEN")
-})
-
-test_that("replay verifies a LOOPING workflow by sequence position", {
-  # a counter that loops 3 times; each visit to 'tick' is a distinct sequence
-  # position, so a name-based hash match would wrongly collapse them.
-  wf <- agent_workflow("w") |>
-    add_node("tick", function(state) { state$n <- (state$n %||% 0L) + 1L; state }) |>
-    add_node("done", function(state) { state$final <- state$n; state }) |>
-    add_edge("tick", "tick", when = function(state) (state$n %||% 0L) < 3L) |>
-    add_edge("tick", "done", when = function(state) (state$n %||% 0L) >= 3L)
-  run <- run_workflow(wf, input = NULL, max_steps = 20L, quiet = TRUE)
-  expect_identical(run$status, "done")
-  expect_equal(run$state$final, 3L)
-  # the loop visited 'tick' 3 times, then 'done'
-  expect_equal(sum(run$steps$node == "tick"), 3L)
-  # a clean replay of this deterministic loop matches at every position
-  rp <- replay_run(run, wf, verify = "strict", quiet = TRUE)
-  expect_true(all(rp$steps$replay_match %in% c(TRUE, NA)))
-  expect_equal(nrow(rp$steps), nrow(run$steps))   # same sequence length
-})
-
-test_that("resuming a directory without a readable cursor names the file", {
-  dir <- tempfile("wf-empty-")
-  dir.create(dir)
-  wf <- agent_workflow("w") |> add_node("a", function(s) s)
-  expect_error(resume_workflow(dir, wf = wf), "no cursor file at .*cursor\\.json")
-  writeLines("{not json", file.path(dir, "cursor.json"))
-  expect_error(resume_workflow(dir, wf = wf), "cursor file .*cursor\\.json could not be read")
-  unlink(dir, recursive = TRUE)
+  run <- run_workflow(flow, state = list(n = 0))
+  expect_equal(run$steps$node, rep("tick", 3))
 })

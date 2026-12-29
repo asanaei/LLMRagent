@@ -9,18 +9,16 @@ home:
   title: "LLMRagent: language-model agents for R"
 
 reference:
-- title: Agents, budgets, and memory
-  desc: >
-    Create agents with model configurations, personas, memory policies, and
-    declared budgets.
+- title: Create and save agents
   contents:
   - agent
+  - Agent-class
   - budget
   - memory
-- title: Governed tools and human review
-  desc: >
-    Declare tool effects and limits, check boundaries, and pause tool calls
-    for a human decision.
+  - reset.Agent
+  - save_agent
+  - load_agent
+- title: Check inputs and approve tool calls
   contents:
   - agent_tool
   - guardrail
@@ -28,65 +26,40 @@ reference:
   - human_gate
   - approve_tool_call
   - resume_run
-- title: Designed conversations and group decisions
-  desc: >
-    Run general conversations or formats designed for argument, group
-    discussion, interviews, and collective decisions.
+  - mcp_tools
+- title: Run conversations
   contents:
   - conversation
   - debate
   - focus_group
   - interview
   - deliberate
-- title: Experiments and robustness
-  desc: >
-    Run factorial designs and robustness batteries, and check cross-cell
-    state leakage.
+- title: Describe and compare personas
+  contents:
+  - persona_frame
+  - persona_variants
+  - persona_audit
+  - diagnostics.persona_audit
+- title: Run experiments and check sensitivity
   contents:
   - agent_experiment
   - check_state_leakage
   - agent_robustness
   - robustness-axes
-- title: Personas and claim scope
-  desc: >
-    Represent and vary personas, inspect essentializing language, and mark
-    the scope of claims.
-  contents:
-  - persona_frame
-  - persona_variants
-  - persona_audit
-  - mark_claim_type
-  - llm_claim_lint
-- title: Delegation and model coordination
-  desc: >
-    Coordinate specialist agents through model-directed delegation, fixed
-    pipelines, or fan-out synthesis.
+  - diagnostics.agent_experiment
+  - report.agent_experiment
+- title: Coordinate agents
   contents:
   - agent_as_tool
   - agent_pipeline
   - agent_fanout_synthesis
-- title: Run records, archives, and reports
-  desc: >
-    Create common run records, manifests, and inspectable archives. Includes
-    report, diagnostics, and reset methods for LLMRagent results.
+- title: Inspect a study
   contents:
   - as_agent_run
-  - agent_manifest
-  - archive_agent_study
-  - hash_persona
-  - hash_tool_spec
-  - llmragent-methods
-  - reexports
+  - view_run
   - diagnostics.agent_run
-  - diagnostics.agent_experiment
-  - diagnostics.persona_audit
   - report.agent_run
-  - report.agent_experiment
-  - reset.Agent
-- title: Resumable workflows and replay
-  desc: >
-    Branched and resumable procedures with checkpoints, forks, and workflow
-    replay.
+- title: Build and resume workflows
   contents:
   - agent_workflow
   - add_node
@@ -94,23 +67,12 @@ reference:
   - run_workflow
   - resume_workflow
   - fork_workflow
-  - replay_run
   - workflow_from_pipeline
-- title: External tools and inspection
-  desc: >
-    Connect governed MCP tools and write an HTML view of a run record.
-  contents:
-  - mcp_tools
-  - view_run
-- title: Saving and loading agents
-  desc: >
-    Persist agent state and restore it with tool functions attached again.
-  contents:
-  - save_agent
-  - load_agent
-- title: Package
+- title: Package and shared LLMR functions
   contents:
   - LLMRagent-package
+  - llmragent-methods
+  - reexports
 
 articles:
 - title: Getting started
@@ -120,8 +82,8 @@ articles:
   - governed-tools-and-human-review
   - designed-conversations
   - deliberation-experiment
-  - validity-robustness-and-claims
-  - provenance-and-archiving
+  - validity-and-robustness
+  - study-records
 - title: Advanced coordination
   navbar: Advanced
   contents:

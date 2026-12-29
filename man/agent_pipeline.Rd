@@ -16,22 +16,15 @@ agent_pipeline(agents, input, quiet = FALSE, ...)
 \item{...}{Passed to each agent's underlying LLMR call.}
 }
 \value{
-An object of class \code{agent_pipeline_run}: a list with \code{steps}
-(tibble: \code{step}, \code{agent}, \code{input}, \code{output}) and \code{output} (the final
-text). \code{as.data.frame()} returns the steps.
+An \code{agent_pipeline_run} list with \code{steps}, \code{output} (the final
+reply) and \code{provenance}. The \code{steps} table has columns \code{step}, \code{agent},
+\code{input} and \code{output}. \code{as.data.frame()} returns this table.
 }
 \description{
-Each agent receives the previous agent's output as its message (the first
-receives \code{input}), transforms it according to its persona, and hands the
-result on. A common use is a fixed sequence of narrow specialists:
-extract, then translate, then critique. Each stage is easy to inspect,
-test, and swap.
-}
-\details{
-Stages are stateless (\code{reply()}), so the same agents can serve in several
-pipelines, and a pipeline can run many inputs without cross-contamination.
-Every intermediate product is kept: the returned \code{steps} tibble has one
-row per stage with the exact input and output of each agent.
+The first agent receives \code{input}. Each later agent receives only
+the reply from the preceding agent. The \code{steps} table keeps the input
+and output for each agent. The agents use \verb{$reply()}, so their chat
+memory stays unchanged. Each call counts toward the agent's budget.
 }
 \examples{
 \dontrun{
@@ -42,9 +35,9 @@ run <- agent_pipeline(
     agent("Extractor", cfg, persona =
       "Extract every factual claim as a numbered list. Nothing else."),
     agent("Checker", cfg, persona =
-      "For each numbered claim, mark VERIFIABLE or VAGUE, one line each."),
+      "Repeat each claim and label it VERIFIABLE or VAGUE."),
     agent("Editor", cfg, persona =
-      "Rewrite the original message keeping only VERIFIABLE claims.")
+      "Write a paragraph using only the claims marked VERIFIABLE.")
   ),
   input = "Our app doubled retention, won three awards, and users love it."
 )
@@ -53,5 +46,5 @@ run$steps       # every intermediate product
 }
 }
 \seealso{
-\code{\link[=agent_as_tool]{agent_as_tool()}} for model-directed (rather than fixed) routing.
+\code{\link[=agent_as_tool]{agent_as_tool()}} lets a model choose when to consult a specialist.
 }

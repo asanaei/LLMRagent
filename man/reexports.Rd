@@ -13,6 +13,6 @@ These objects are imported from other packages. Follow the links
 below to see their documentation.
 
 \describe{
-  \item{LLMR}{\code{\link[LLMR]{diagnostics}}, \code{\link[LLMR]{report}}, \code{\link[LLMR]{reset}}}
+  \item{LLMR}{\code{\link[LLMR:diagnostics]{diagnostics()}}, \code{\link[LLMR:report]{report()}}, \code{\link[LLMR:reset]{reset()}}}
 }}
 

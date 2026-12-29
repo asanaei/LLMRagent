@@ -5,52 +5,53 @@
 \alias{print.persona_set}
 \title{Vary a persona along named dimensions}
 \usage{
-persona_variants(p, vary, n = NULL, config = NULL)
+persona_variants(p, vary, n = NULL, config = NULL, prompt_templates = NULL)
 
 \method{print}{persona_set}(x, ...)
 }
 \arguments{
-\item{p}{A \code{\link[=persona_frame]{persona_frame()}} (the base).}
+\item{p}{A base \code{\link[=persona_frame]{persona_frame()}}.}
 
-\item{vary}{A named list of the dimensions to vary. Enumerated mode reads the
-level vectors (e.g. \code{list(age = c("28", "52"), risk = c("cautious", "tolerant"))}); generative mode reads only the names.}
+\item{vary}{A named list of values, such as \code{list(age = c("28", "52"))}.
+The model receives the names from \code{vary} and chooses its own values
+when you supply \code{config}.}
 
-\item{n}{Number of briefs to generate (generative mode only). Ignored when
-enumerating.}
+\item{n}{Number of descriptions to request from the model. The default
+method ignores this argument.}
 
-\item{config}{Optional generative \code{LLMR::llm_config()}. When \code{NULL}
-(default), the set is enumerated offline.}
+\item{config}{Optional \code{\link[LLMR:llm_config]{LLMR::llm_config()}} for generating descriptions.}
+
+\item{prompt_templates}{A named list of strings. Without \code{config}, the
+\code{attributes} template supplies the sentence added to each description.
+The function replaces \code{{{attributes}}} with pairs such as \code{age: 19}
+separated by semicolons. With \code{config}, the function uses
+\code{system}, \code{count} (n, attributes), \code{stereotypes}, \code{individuals},
+\code{shared}, \code{avoid}, \code{grounding}, \code{base} (text), \code{format} (n),
+\code{values} (attributes), \code{brief_description}, and \code{attribute_description}
+(attribute). See \code{\link[=debate]{debate()}} for the placeholder syntax.}
 
 \item{x}{A \code{persona_set}.}
 
 \item{...}{Ignored.}
 }
 \value{
-An object of class \code{persona_set}: a tibble with a \code{persona} list
-column of \code{\link[=persona_frame]{persona_frame()}} objects, an \code{id} column (each frame's hash), a
-\code{variant_of} column (the base hash), and one column per varied attribute.
+A \code{persona_set} tibble with a \code{persona} list
+column of \code{\link[=persona_frame]{persona_frame()}} objects and one column per varied attribute.
+\code{variant_of} gives the base ID or name, or \code{NA} if neither is available.
+\code{id} numbers the variants within the set, for example \code{rider-1} for
+a base with \code{id = "rider"} or \code{variant-1} for an unnamed base.
+The set's \code{prompt_templates} attribute and each frame's \code{prompt_templates}
+field hold the wording. Generated frames also store the messages sent to
+the model that wrote them in \code{generator_messages}.
 }
 \description{
-Turn one \code{\link[=persona_frame]{persona_frame()}} into a designed \emph{set} of personas. Two modes:
+By default, \code{\link[=persona_variants]{persona_variants()}} adds one sentence to the base description
+for each combination of attribute values without calling the model.
 }
 \details{
-\itemize{
-\item \strong{Enumerated} (default, \code{config = NULL}): \code{vary} is a named list of level
-vectors and the result is their full Cartesian product. Each combination is
-rendered by appending the varied attributes to the base brief in plain,
-factual language (no stereotyping copula), so the design is legible and the
-base text is never rewritten.
-\item \strong{Generative} (\code{config} is a generative \code{LLMR::llm_config()} and \code{n} is
-given): one structured call asks the model for \code{n} individuated briefs that
-vary \code{names(vary)}, under a hard-coded anti-essentialism instruction. Use
-this when you want fluent, non-templated briefs; audit the result with
-\code{\link[=persona_audit]{persona_audit()}}.
-}
-
-Varying a demographic attribute does not license writing a stereotype. The
-enumerated renderer states attributes flatly; the generative prompt forbids
-caricature. Neither mode certifies the output: it produces briefs to be
-inspected, not a population to be trusted.
+With \code{config} and \code{n}, the model chooses values and writes descriptions
+in one structured call. Read and check them with \code{\link[=persona_audit]{persona_audit()}} before
+using them.
 }
 \examples{
 base <- persona_frame("A first-time voter in a swing district.",
@@ -60,7 +61,7 @@ set <- persona_variants(base, vary = list(age = c("19", "24"),
 set
 set$persona[[1]]$attributes
 \dontrun{
-cfg <- LLMR::llm_config("openai", "gpt-4o-mini")
+cfg <- LLMR::llm_config("openai", "gpt-6-luna")
 gen <- persona_variants(base, vary = list(age = NA, occupation = NA),
                         n = 5, config = cfg)
 persona_audit(gen)

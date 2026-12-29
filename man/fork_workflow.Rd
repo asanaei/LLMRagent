@@ -2,7 +2,7 @@
 % Please edit documentation in R/workflow.R
 \name{fork_workflow}
 \alias{fork_workflow}
-\title{Fork a workflow run at a checkpoint}
+\title{Start a separate workflow run from a checkpoint}
 \usage{
 fork_workflow(
   x,
@@ -18,28 +18,32 @@ fork_workflow(
 \arguments{
 \item{x}{A \code{checkpoint_dir} or \code{agent_workflow_run}.}
 
-\item{wf}{The \code{agent_workflow} (needed to run the branch).}
+\item{wf}{The \code{agent_workflow} (needed to start the new run).}
 
-\item{at}{Step index to fork from (default: the last completed step).}
+\item{at}{Step index to start from. The default uses the last saved state.}
 
-\item{new_dir}{Directory for the branch (default: a fresh temp dir).}
+\item{new_dir}{Directory for the new run. The default is a temporary directory.}
 
 \item{mutate}{Optional \verb{function(state) -> state} applied before running.}
 
 \item{max_steps, quiet, ...}{As in \code{\link[=run_workflow]{run_workflow()}}.}
 }
 \value{
-An \code{agent_workflow_run} for the branch.
+An \code{agent_workflow_run} for the new run.
 }
 \description{
-Copies the state at a chosen step into a new directory with a fresh run id,
-optionally mutating it, and runs forward from there. The original run is
-untouched: resume continues the same run, fork branches a new one.
+The new run has its own run ID and starts from a saved state that you
+can change with \code{mutate}. Use a separate directory to keep the original
+run intact.
 }
 \details{
-A fork at a completed node continues along that node's outgoing edges and
-does not run the node again. If an edge predicate fails there, the branch
-ends as \code{"failed"}, with the error recorded in \code{new_dir}.
+The file \code{cursor.json} records where the run stopped. The function
+needs that file or the event log (\code{run.jsonl}) to find the starting
+node. The new run records its starting node and phase for further forks.
+In phase \code{"node"}, the workflow runs the node, retrying it if it failed.
+In phase \code{"edge"}, it checks edges leaving the completed node without
+repeating it. If an edge condition raises an error, the run ends as
+\code{"failed"} and records the error in \code{new_dir}.
 }
 \seealso{
 \code{\link[=run_workflow]{run_workflow()}}, \code{\link[=resume_workflow]{resume_workflow()}}

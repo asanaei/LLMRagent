@@ -3,9 +3,9 @@
 \name{report.agent_run}
 \alias{report.agent_run}
 \alias{report.Agent}
-\title{Draft a methods-section report for an agent run}
+\title{Describe an agent run for a methods section}
 \usage{
-\method{report}{agent_run}(x, ...)
+\method{report}{agent_run}(x, ..., limits_note = FALSE)
 
 \method{report}{Agent}(x, ...)
 }
@@ -13,29 +13,25 @@
 \item{x}{An \code{agent_run} or an \link{Agent}. Convert other results with
 \code{\link[=as_agent_run]{as_agent_run()}} first.}
 
-\item{...}{May include \code{task}, a one-clause description of what the model was
-asked to do (spliced into the methods paragraph).}
+\item{...}{May include \code{task}, a one-clause description of what the model
+was asked to do. It appears in the methods paragraph when the run
+includes model calls.}
+
+\item{limits_note}{The default, \code{FALSE}, omits the closing note. Use \code{TRUE}
+for a note about simulated populations or supply a string of your own.}
 }
 \value{
-An object of class \code{agent_report}: a character vector with a print
-method that \code{cat()}s the lines.
+An \code{agent_report} character vector. Its print method uses \code{cat()}
+to print the lines.
 }
 \description{
-Composes a short, citable account of a run: a design header (kind, run id,
-the participating agents, and a compact workflow summary), the model and
-token paragraph drafted by \code{\link[LLMR:report]{LLMR::report()}} over the run's
-call-level rows, and a one-line limits note stating that the results are
-model-conditioned and are not estimates of a human population.
-}
-\details{
-When some calls did not report their sent, received, or total token
-counts, the report says so beside the token sums. When the call records cannot be read, or the
-methods paragraph or the claim-language check cannot be produced, the
-report warns and says in its text what is missing.
+The report identifies the run and its participants, uses \code{\link[LLMR:report]{LLMR::report()}}
+to summarize the call table, and notes missing token counts. If a step
+fails, the function warns and describes what it could not report.
 }
 \examples{
 a <- agent("Aria", LLMR::llm_config("groq", "openai/gpt-oss-20b"), quiet = TRUE)
-report(a, task = "to answer a factual question")
+report(a, limits_note = "This pilot tests the wording of survey questions.")
 
 \dontrun{
 a$chat("Hello")
@@ -43,5 +39,5 @@ report(a, task = "to answer a factual question")
 }
 }
 \seealso{
-\code{\link[=diagnostics]{diagnostics()}}, \code{\link[=agent_manifest]{agent_manifest()}}, \code{\link[LLMR:report]{LLMR::report()}}
+\code{\link[=diagnostics]{diagnostics()}}, \code{\link[LLMR:report]{LLMR::report()}}
 }

@@ -9,24 +9,20 @@ load_agent(path, tools = list(), embed_config = NULL)
 \arguments{
 \item{path}{File path written by \code{\link[=save_agent]{save_agent()}}.}
 
-\item{tools}{Tools to re-attach (functions are not serialized).}
+\item{tools}{Tools to attach to the restored agent.}
 
 \item{embed_config}{Required only when the saved agent used
-\code{\link[=memory_recall]{memory_recall()}}; the embedding config to rebuild it with. Without it,
-the memory is restored as a plain buffer, with a warning.}
+\code{\link[=memory_recall]{memory_recall()}}. Without it, the agent uses a plain buffer
+and the function warns.}
 }
 \value{
 An \link{Agent}.
 }
 \description{
-Restores an agent saved with \code{\link[=save_agent]{save_agent()}}: same persona, config, memory
-contents, budget, guardrails, and accounting. Because the config holds an
-environment-variable reference rather than a key, the loaded agent works
-immediately wherever that variable is set. Call, token, and tool counters
-carry over, so a budget keeps binding across sessions; the wall-clock
-(\code{max_seconds}) budget restarts at load. A file saved before the count of
-calls with unreported usage was kept loads with \code{n_unknown_usage} set to
-\code{NA}.
+The agent keeps its memory and budget counters. The elapsed time
+limit starts again on its first call after loading. If the file
+lacks a count of calls with incomplete usage, \code{n_unknown_usage}
+is \code{NA}.
 }
 \examples{
 path <- tempfile(fileext = ".rds")

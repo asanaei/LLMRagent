@@ -1,34 +1,21 @@
-# delegation.R ------------------------------------------------------------------
-# Agents calling agents. agent_as_tool() turns an agent into an LLMR tool, so
-# any other agent can consult it the way it would call an R function. This is
-# the primitive behind supervisor/specialist hierarchies.
-
-#' Expose an agent as a tool for other agents
+#' Use an agent as a tool for other agents
 #'
-#' Turns an [Agent] into an `LLMR::llm_tool()`, so other agents can delegate
-#' to it. A supervisor with specialist sub-agents in its `tools` decides for
-#' itself when to consult whom; the specialist's reply comes back as the tool
-#' result, and the supervisor continues with it.
+#' A supervisor agent can ask a specialist agent a question with this tool.
+#' The specialist receives the question through `$reply()` and answers
+#' without using chat memory.
 #'
-#' Three properties make delegation safe and auditable:
+#' The supervisor records the tool call. The specialist records its own
+#' model calls in `$usage()` and `$trace()`. When the specialist exhausts
+#' its [budget()], the tool returns an error message to the supervisor.
 #'
-#' - **Spend is attributed.** A consultation runs through the specialist's own
-#'   machinery, so its `usage()` and `trace()` record the work it did, while
-#'   the supervisor's trace records the tool call.
-#' - **Budgets nest.** Give the specialist its own [budget()]; when it is
-#'   exhausted, the supervisor receives the budget error as the tool result
-#'   (an `"ERROR: ..."` string) and can carry on without it.
-#' - **Consultations are stateless.** Each delegated question goes through
-#'   `reply()`: the specialist's persona applies, but nothing is written to
-#'   its memory, so concurrent supervisors cannot contaminate each other.
-#'
-#' @param x The [Agent] to expose.
-#' @param name Tool name shown to the calling model. Default `ask_<name>`,
-#'   lower-cased and sanitized.
-#' @param description What the calling model is told about this specialist.
-#'   Defaults to the first sentence of the persona, prefixed by the agent's
-#'   name. Write this the way you would brief a colleague: what the
-#'   specialist knows and when to consult it.
+#' @param x The [Agent] to use as a tool.
+#' @param name Tool name shown to the calling model. The default starts
+#'   with `ask_` and adds the agent's name in lowercase. Each run of
+#'   characters outside `a-z`, `0-9` and `_` becomes one underscore.
+#'   For example, `"City - Planner"` becomes `"ask_city_planner"`.
+#' @param description Tell the supervisor when to consult the specialist.
+#'   The default names the specialist and asks for a self-contained question.
+#'   It includes the first sentence of the persona if available.
 #' @return An `LLMR::llm_tool()` object, ready for `agent(tools = ...)`.
 #' @examples
 #' \dontrun{
@@ -47,7 +34,7 @@
 #' supervisor$chat(
 #'   "We observe falling crime and rising policing budgets across cities.
 #'    What would it take to argue causality here?")
-#' statistician$usage()   # the consultation is on the specialist's meter
+#' statistician$usage()   # Check whether the lead consulted this agent.
 #' }
 #' @seealso [agent()], [agent_pipeline()], [agent_fanout_synthesis()]
 #' @export
@@ -77,8 +64,7 @@ agent_as_tool <- function(x, name = NULL, description = NULL) {
   tool
 }
 
-# Internal: collect the specialist agents reachable through an agent's
-# delegate-tools (one level), so a run can bind them alongside the supervisor.
+# Collect direct specialists so their consultations can share the run ID.
 #' @keywords internal
 #' @noRd
 .delegate_agents <- function(agent) {

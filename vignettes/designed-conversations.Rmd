@@ -1,145 +1,154 @@
 ---
-title: "Designed conversations: debates, focus groups, interviews, deliberations"
+title: "Debates, focus groups, interviews and votes"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{Designed conversations: debates, focus groups, interviews, deliberations}
+  %\VignetteIndexEntry{Debates, focus groups, interviews and votes}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r, include=FALSE}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
-)
+```{r options, include=FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+live <- identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
 ```
 
-Social research has spent a century refining conversation formats: the
-debate elicits the strongest case each side can muster; the focus group
-surfaces how opinions move in company; the interview goes deep on one
-person; the deliberation ends in a decision. LLMRagent ships each as a
-one-call preset. All four share a structure: agents built with `agent()`, a
-shared attributed transcript, and tidy returns. What you learn from one
-transfers to the others.
-
-Throughout, one model and one cast:
+A debate assigns opposing sides. A focus group lets participants react to
+one another. An interview follows one respondent, and a deliberation ends
+with a vote. Each example uses several model calls. The results include
+tables you can analyze in R.
 
 ```{r setup}
 library(LLMRagent)
-cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.8)
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+topic <- "Employers should stop using software to screen job applications."
 ```
 
-## Debate: the strongest case for each side
+## Debate
 
-`debate()` runs opening statements, `rounds` of rebuttals, and closings, in
-fixed alternation; an optional judge returns a structured verdict. Because
-every statement is labeled with its phase, you can study how arguments
-develop: openings state values, rebuttals engage evidence, closings
-synthesize.
+Each side opens, rebuts and closes. `rounds` counts rebuttals per side,
+so one round gives six statements in all. An optional judge chooses a
+winner or a tie. Printing the result shows the statement count and motion,
+plus the verdict and confidence when available.
 
-```{r debate}
+```{r debate, eval=live}
 d <- debate(
-  pro   = agent("Pro", cfg, persona = "You argue FOR the motion. Rigorous, concrete."),
-  con   = agent("Con", cfg, persona = "You argue AGAINST the motion. Rigorous, concrete."),
-  topic = "Algorithmic screening should be banned from hiring decisions.",
+  pro = agent("Pro", cfg),
+  con = agent("Con", cfg),
+  topic = topic,
   rounds = 1,
-  judge = agent("Judge", cfg, persona = "A strict, impartial debate judge.")
+  judge = agent("Judge", cfg, persona = "Assess the quality of the arguments.")
 )
-d                     # compact print: motion, statements, verdict
-d$transcript          # tidy: turn, phase, speaker, text
+d
+d$transcript
 d$verdict$reasoning
 ```
 
-## Focus group: opinions in company
+## Focus group
 
-`focus_group()` puts each question to every participant; speaking order
-rotates across questions so no one speaks first every round, and participants
-see the discussion so far, as in a real group. The moderator closes with a
-synthesis.
+Each question goes to every participant. Speaking order rotates across
+questions. The transcript includes the moderator's questions, so filter
+by speaker before counting how much the participants said. The moderator's
+closing summary is separate.
 
-```{r focus-group}
+```{r group}
+participants <- list(
+  agent("Maya", cfg, persona = "A nurse who has applied for hospital jobs."),
+  agent("Tom", cfg, persona = "A courier applying for a warehouse job."),
+  agent("Ines", cfg, persona = "A teacher looking for a job closer to home.")
+)
+questions <- c(
+  "How would you feel if software screened your next job application?",
+  "What would you want to know about the screening process?"
+)
+```
+
+```{r focus-group, eval=live}
 fg <- focus_group(
-  moderator = agent("Mod", cfg, persona = "A neutral, probing focus-group moderator."),
-  participants = list(
-    agent("Maya", cfg, persona = "A 34-year-old nurse; prudent, skeptical of tech."),
-    agent("Tom",  cfg, persona = "A 22-year-old gig worker; tech-optimistic."),
-    agent("Ines", cfg, persona = "A 58-year-old teacher; worries about fairness.")
-  ),
-  topic = "Using AI screening in hiring",
-  questions = c(
-    "How would you feel if an algorithm screened your next job application?",
-    "What, if anything, would make that acceptable to you?"
-  )
+  moderator = agent("Mod", cfg),
+  participants = participants,
+  topic = "Job screening software",
+  questions = questions
 )
-fg$summary            # the moderator's synthesis
-fg$transcript         # utterance-level frame for content analysis
+fg$summary
+answers <- subset(fg$transcript, speaker != "Mod")
+aggregate(nchar(text) ~ speaker, data = answers, FUN = sum)
 ```
 
-Leave `questions = NULL` and the moderator drafts its own. This helps when
-piloting an instrument before you spend human-subjects time on it.
+If you omit `questions`, the moderator drafts them. Use the FocusGroup
+package for more control over who speaks next or to compare how the
+discussion continues after an intervention.
 
-## Interview: depth on one respondent
+## Interview
 
-`interview()` works through a question list with one adaptive probe after
-each answer (the interviewer decides whether a probe is warranted; `NONE`
-suppresses it). The return is a classed object whose `$qa` field is the frame
-interview studies analyze, with one row per question or probe.
+The interviewer can ask one follow-up after each main question. A reply
+of `NONE` or an empty reply skips the follow-up. Set `follow_up = FALSE`
+to ask only the questions you supplied.
 
-```{r interview}
+```{r interview, eval=live}
 iv <- interview(
-  interviewer = agent("Interviewer", cfg,
-                      persona = "A careful qualitative researcher."),
-  respondent  = agent("Respondent", cfg,
-                      persona = "A warehouse worker whose shift assignments are set by software."),
-  topic = "Working under algorithmic management",
-  n_questions = 3
+  interviewer = agent("Interviewer", cfg),
+  respondent = agent("Applicant", cfg, persona = "A warehouse worker."),
+  topic = "Applying for work",
+  questions = questions
 )
-iv$qa[, c("type", "question")]
+iv$qa[, c("order", "type", "question", "answer")]
 ```
 
-## Deliberation: talk, then decide
+`type` distinguishes `"scripted"` questions from `"probe"` questions.
+`as.data.frame(iv)` returns the question and answer table. For the group
+formats, `as.data.frame()` returns the transcript.
 
-`deliberate()` is the format with a dependent variable. Everyone speaks each
-round, seeing the discussion so far; then each agent votes privately through
-structured output, with a one-sentence reason. Public positions and private
-votes can disagree, and that gap is itself measurable.
+## Deliberation
 
-```{r deliberate}
-panel <- list(
-  agent("Aila", cfg, persona = "Data-driven; cautious about unintended effects."),
-  agent("Bo",   cfg, persona = "Mission-driven; impatient with delay."),
-  agent("Cyn",  cfg, persona = "A budget hawk. Blunt.")
-)
-dl <- deliberate(panel,
-                 proposal = "Adopt AI resume screening for all entry-level hiring.",
-                 rounds = 2)
-dl$votes              # voter, vote, reason
+Each agent sees the discussion so far. After the last round, each sees
+the full discussion and votes without seeing anyone else's vote. Set
+`rounds = 0` to collect votes on the proposal alone.
+
+You can change the wording in any of these four formats. Pass
+`prompt_templates` a named list of replacements. Each entry accepts the
+placeholders listed on its help page. In `vote_cue`, `{{options}}` stands
+for the available choices.
+
+```{r vote-wording}
+wording <- list(vote_cue = "Choose {{options}}. Give one reason in a sentence.")
+```
+
+```{r deliberate, eval=live}
+dl <- deliberate(participants, proposal = topic, rounds = 2,
+                 prompt_templates = wording)
+dl$votes
+dl$tally
 dl$decision
+as_agent_run(dl)$prompt_templates$vote_cue
 ```
 
-## From transcripts to analysis
+The decision is the most common valid choice, including `"abstain"`.
+A tie or no valid votes gives `NA`. The function warns about an unreadable
+vote, records it as `NA` and leaves it out of the tally. Check the
+`"fallback"` events for details.
 
-Each preset exposes its analysis table as a tidy tibble: `$transcript` for the
-group formats and `$qa` for an interview. `as.data.frame()` returns that primary
-table. Two common moves are to score utterances with a model through LLMR's
-tidy verbs and compare runs with [agent_experiment()].
+## Code the answers
 
-```{r analyze}
-# Who spoke most, and how much?
-tr <- fg$transcript
-aggregate(nchar(text) ~ speaker, data = tr, FUN = sum)
+The coding question names the allowed labels. `.labels` matches the replies
+to these labels and keeps the original replies in `stance_raw`. A missing
+label can mean a failed call or an unmatched reply. Check `stance_ok` to
+tell them apart.
 
-# Score each utterance for stance with a one-line LLMR call:
+```{r analyze, eval=live}
 scored <- LLMR::llm_mutate(
-  tr, stance,
-  prompt = "One word, support/oppose/neutral. Stance on AI hiring in: {text}",
-  .config = cfg
+  answers, stance,
+  prompt = paste(
+    "Does the speaker support using software to screen job applications?",
+    "Answer support, oppose or unclear. The speaker said, '{text}'"
+  ),
+  .config = cfg,
+  .labels = c("support", "oppose", "unclear")
 )
-table(scored$speaker, scored$stance)
+table(scored$speaker, scored$stance, useNA = "ifany")
+scored[is.na(scored$stance), c("stance_raw", "stance_ok")]
+report(scored)
 ```
 
-To turn any of these into an experiment, vary the personas, the framing, or
-the group composition, then wrap the call in a function and hand it to
-`agent_experiment()`. The deliberation vignette walks through a complete
-factorial study. And for a permanent record of every call these formats
-make, switch on `LLMR::llm_log_enable("study.jsonl")` first.
+See `vignette("deliberation-experiment")` for a comparison across groups.
+See `vignette("validity-and-robustness")` to check how the results depend
+on the personas and model settings.

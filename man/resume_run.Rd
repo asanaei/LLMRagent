@@ -22,15 +22,19 @@ resume_run(checkpoint, ...)
 }
 \value{
 An object of class \code{agent_resume_result} with \code{text} (the final
-reply), \code{agent} (the rebuilt agent, or \code{NULL} when the checkpoint carries
+reply), \code{agent} (the restored agent, or \code{NULL} when the checkpoint carries
 no agent state), and \code{checkpoint} (the checkpoint that was resumed).
 }
 \description{
-Rebuilds the paused agent from the checkpoint, applies the recorded decision
-(approve / reject / edit), and continues the tool loop to completion. The
-resumed work keeps the original accounting, so the run reads as one
-continuous exchange: model rounds charged before the pause, including their
-count of calls with unreported usage, are not charged again.
+The agent applies the decision and finishes the paused turn.
+Each round counts once toward the original limits. The agent checks
+the final reply before adding a completed \verb{$chat()} turn to memory.
+\verb{$chat()} saves the user's message in \code{checkpoint$chat_text}.
+\verb{$reply()} sets it to \code{NULL}. The agent leaves memory unchanged when
+the field is missing or \code{NULL}.
+Another call requiring approval raises \code{llmragent_pending_approval}
+with its own checkpoint. If the resumed tool loop fails, the error's
+\code{agent} field holds the restored agent.
 }
 \seealso{
 \code{\link[=human_gate]{human_gate()}}, \code{\link[=approve_tool_call]{approve_tool_call()}}

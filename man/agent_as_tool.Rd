@@ -2,43 +2,34 @@
 % Please edit documentation in R/delegation.R
 \name{agent_as_tool}
 \alias{agent_as_tool}
-\title{Expose an agent as a tool for other agents}
+\title{Use an agent as a tool for other agents}
 \usage{
 agent_as_tool(x, name = NULL, description = NULL)
 }
 \arguments{
-\item{x}{The \link{Agent} to expose.}
+\item{x}{The \link{Agent} to use as a tool.}
 
-\item{name}{Tool name shown to the calling model. Default \verb{ask_<name>},
-lower-cased and sanitized.}
+\item{name}{Tool name shown to the calling model. The default starts
+with \code{ask_} and adds the agent's name in lowercase. Each run of
+characters outside \code{a-z}, \code{0-9} and \verb{_} becomes one underscore.
+For example, \code{"City - Planner"} becomes \code{"ask_city_planner"}.}
 
-\item{description}{What the calling model is told about this specialist.
-Defaults to the first sentence of the persona, prefixed by the agent's
-name. Write this the way you would brief a colleague: what the
-specialist knows and when to consult it.}
+\item{description}{Tell the supervisor when to consult the specialist.
+The default names the specialist and asks for a self-contained question.
+It includes the first sentence of the persona if available.}
 }
 \value{
 An \code{LLMR::llm_tool()} object, ready for \code{agent(tools = ...)}.
 }
 \description{
-Turns an \link{Agent} into an \code{LLMR::llm_tool()}, so other agents can delegate
-to it. A supervisor with specialist sub-agents in its \code{tools} decides for
-itself when to consult whom; the specialist's reply comes back as the tool
-result, and the supervisor continues with it.
+A supervisor agent can ask a specialist agent a question with this tool.
+The specialist receives the question through \verb{$reply()} and answers
+without using chat memory.
 }
 \details{
-Three properties make delegation safe and auditable:
-\itemize{
-\item \strong{Spend is attributed.} A consultation runs through the specialist's own
-machinery, so its \code{usage()} and \code{trace()} record the work it did, while
-the supervisor's trace records the tool call.
-\item \strong{Budgets nest.} Give the specialist its own \code{\link[=budget]{budget()}}; when it is
-exhausted, the supervisor receives the budget error as the tool result
-(an \code{"ERROR: ..."} string) and can carry on without it.
-\item \strong{Consultations are stateless.} Each delegated question goes through
-\code{reply()}: the specialist's persona applies, but nothing is written to
-its memory, so concurrent supervisors cannot contaminate each other.
-}
+The supervisor records the tool call. The specialist records its own
+model calls in \verb{$usage()} and \verb{$trace()}. When the specialist exhausts
+its \code{\link[=budget]{budget()}}, the tool returns an error message to the supervisor.
 }
 \examples{
 \dontrun{
@@ -57,7 +48,7 @@ supervisor <- agent("Lead", cfg,
 supervisor$chat(
   "We observe falling crime and rising policing budgets across cities.
    What would it take to argue causality here?")
-statistician$usage()   # the consultation is on the specialist's meter
+statistician$usage()   # Check whether the lead consulted this agent.
 }
 }
 \seealso{

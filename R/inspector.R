@@ -1,37 +1,22 @@
-# inspector.R ----------------------------------------------------------------
-# A pure read over the run substrate. view_run() projects an agent_run to a
-# self-contained HTML inspector that links transcript rows to their span
-# events, model calls, and tool outputs. It computes nothing the run does not
-# already carry: it only arranges the five level tibbles (utterance, event,
-# call, tool, state) into a cross-referenced page. When htmltools is available
-# the page is built with htmltools::tags; otherwise a hand-rolled HTML string
-# (zero optional dependencies) produces the same visible content. If neither a
-# rich nor a minimal HTML page can be built, a structured text summary is the
-# floor.
+# The inspector uses event IDs to link the tables in the HTML file.
 
-#' View a run as a self-contained HTML inspector
+#' Inspect a run in an HTML file
 #'
-#' `view_run()` renders an [agent_run] (or anything [as_agent_run()] accepts)
-#' into a single self-contained HTML file: a header (kind, run id, short
-#' manifest hash, agents, creation time, total calls and tokens) followed by one
-#' table per grain (utterance, event, call, tool). Event rows carry an HTML
-#' anchor keyed by their `span_id`, and transcript and call cells that name a
-#' span link to it, so a reader can trace an utterance to the model call, span
-#' event, and tool output that produced it.
+#' The page summarizes a run and displays its transcript, events, calls
+#' and tool use. Where a table provides a matching event ID, a link takes
+#' you to that event.
 #'
-#' The inspector is a read-only view: it visualizes the substrate already captured by
-#' the run and derives nothing. It prefers `htmltools` when that package is
-#' installed; otherwise it builds the same content by hand with no optional
-#' dependencies. If no HTML page can be produced at all, it writes a structured
-#' text summary so the call still yields a file. A level that cannot be read
-#' is shown with the reason in place of its table, and the header marks
-#' figures that are unavailable or that include only reported token usage.
+#' If a table cannot be read, the page gives the reason in its place.
+#' The header marks unavailable figures and incomplete token counts.
+#' If the function cannot build the page with htmltools, it writes a
+#' simpler HTML page with a text summary and the same tables.
 #'
 #' @param run An [Agent] or any object accepted by [as_agent_run()].
 #' @param output Path to write. Defaults to a temp file with extension `.html`.
 #'   A missing parent directory is created.
-#' @param open If `TRUE` (the default in an interactive session) the file is
-#'   opened with [utils::browseURL()] after writing.
+#' @param open `TRUE` opens the file with [utils::browseURL()] in an
+#'   interactive session, where it is the default. The function ignores
+#'   this argument in noninteractive sessions.
 #' @return The output path, invisibly, with class `agent_inspector_path` (its
 #'   print method reports where the file was written).
 #' @examples
@@ -39,7 +24,7 @@
 #' page <- view_run(a, output = tempfile(fileext = ".html"), open = FALSE)
 #' page
 #' unlink(page)
-#' @seealso [as_agent_run()], [agent_manifest()], [report()]
+#' @seealso [as_agent_run()], [report()]
 #' @export
 view_run <- function(run, output = NULL, open = interactive()) {
   r <- as_agent_run(run)
@@ -50,22 +35,33 @@ view_run <- function(run, output = NULL, open = interactive()) {
     dir.create(dir, recursive = TRUE, showWarnings = FALSE)
   }
 
-  # Each level is guarded: a malformed substrate still yields a valid file with
-  # the levels that did project.
-  levels <- list(
-    utterance = .view_level(r, "utterance"),
-    event     = .view_level(r, "event"),
-    call      = .view_level(r, "call"),
-    tool      = .view_level(r, "tool")
+  # An unreadable table does not prevent the other tables from rendering.
+  tables <- c("utterance", "event", "call", "tool")
+  extracted <- lapply(tables, function(level) .read_run_level(r, level))
+  names(extracted) <- tables
+  levels <- lapply(extracted, function(out) {
+    if (is.null(out$error)) out$data else
+      structure(tibble::tibble(), extraction_error = out$error)
+  })
+  u <- .call_usage(extracted$call)
+  agents <- if (nrow(r$participants)) paste(r$participants$name, collapse = ", ") else "(none)"
+
+  head <- list(
+    run_id        = r$run_id %||% NA_character_,
+    kind          = r$kind %||% "run",
+    agents        = agents,
+    created_at    = r$created_at %||% NA_character_,
+    n_calls       = u$n,
+    tokens_sent   = u$sent_tokens,
+    tokens_received = u$rec_tokens,
+    n_unknown_tokens = u$n_unknown_tokens
   )
-  head <- .view_header(r)
 
   html <- .view_build_html(head, levels)
   if (is.null(html)) {
     html <- .view_build_text(head, levels)
     writeLines(html, output)
   } else if (isTRUE(attr(html, "saved"))) {
-    # htmltools::save_html() already wrote `output`; nothing more to do.
   } else {
     writeLines(html, output)
   }
@@ -80,48 +76,6 @@ view_run <- function(run, output = NULL, open = interactive()) {
 print.agent_inspector_path <- function(x, ...) {
   cat("Run inspector written to: ", unclass(x)[1], "\n", sep = "")
   invisible(x)
-}
-
-# ---- level projection -------------------------------------------------------
-
-# Project one grain to a tibble, guarded so a broken level cannot abort the
-# whole render. An unavailable level carries its extraction error.
-#' @keywords internal
-#' @noRd
-.view_level <- function(r, level) {
-  out <- .read_run_level(r, level)
-  if (is.null(out$error)) out$data else
-    structure(tibble::tibble(), extraction_error = out$error)
-}
-
-# Header facts pulled from the run and its manifest. Token and call totals come
-# from the call level; the manifest hash is best-effort (a partial substrate may
-# not hash).
-#' @keywords internal
-#' @noRd
-.view_header <- function(r) {
-  extracted <- .read_run_level(r, "call")
-  calls <- extracted$data
-  u <- .call_usage(extracted)
-  n_calls <- u$n
-  tok_sent <- u$sent_tokens
-  tok_rec <- u$rec_tokens
-  mh <- tryCatch(.agent_manifest(r, extracted)$manifest_hash, error = function(e) NA_character_)
-  mh_short <- if (is.character(mh) && length(mh) == 1L && !is.na(mh)) substr(mh, 1L, 12L) else NA_character_
-
-  agents <- if (nrow(r$participants)) paste(r$participants$name, collapse = ", ") else "(none)"
-
-  list(
-    run_id        = r$run_id %||% NA_character_,
-    kind          = r$kind %||% "run",
-    manifest_hash = mh_short,
-    agents        = agents,
-    created_at    = r$created_at %||% NA_character_,
-    n_calls       = n_calls,
-    tokens_sent   = tok_sent,
-    tokens_received = tok_rec,
-    n_unknown_tokens = u$n_unknown_tokens
-  )
 }
 
 # ---- HTML escaping and minimal table rendering ------------------------------
@@ -142,7 +96,6 @@ print.agent_inspector_path <- function(x, ...) {
   x
 }
 
-# Coerce a cell of any type to a short display string.
 #' @keywords internal
 #' @noRd
 .view_cell <- function(v) {
@@ -219,8 +172,6 @@ print.agent_inspector_path <- function(x, ...) {
     "td:target,tr:target td{background:#fff6c2 !important}")
 }
 
-# A short prose note describing the cross-references, so the linkage is legible
-# even where a transcript row carries no call_id.
 #' @keywords internal
 #' @noRd
 .view_note <- function() {
@@ -258,7 +209,6 @@ print.agent_inspector_path <- function(x, ...) {
   header <- htmltools::tagList(
     tags$h1(sprintf("Run inspector - %s", head$kind %||% "run")),
     meta_line("run id", head$run_id),
-    meta_line("manifest", head$manifest_hash),
     meta_line("agents", head$agents),
     meta_line("created", head$created_at),
     tags$p(class = "meta",
@@ -271,9 +221,7 @@ print.agent_inspector_path <- function(x, ...) {
     tags$p(class = "meta empty", .view_note())
   )
 
-  # Build each section's table as raw HTML (reusing the hand-rolled renderer so
-  # anchors and links are identical across both paths), wrapped in htmltools so
-  # the document is one coherent tree.
+  # Both HTML paths use the same anchors and links.
   section <- function(title, df, anchor_col = NULL, link_cols = character(0)) {
     htmltools::tagList(
       tags$h2(title),
@@ -305,9 +253,7 @@ print.agent_inspector_path <- function(x, ...) {
 
 # ---- text fallback ----------------------------------------------------------
 
-# A structured plain-text summary, the floor when no HTML can be built. Wrapped
-# in a minimal HTML shell so the written file is still openable and contains the
-# tokens the rest of the toolchain expects.
+# Wrap the text fallback in HTML so it opens in the browser.
 #' @keywords internal
 #' @noRd
 .view_build_text <- function(head, levels) {
@@ -318,7 +264,6 @@ print.agent_inspector_path <- function(x, ...) {
     "</style></head><body><pre>",
     sprintf("Run inspector -- %s", head$kind %||% "run"),
     sprintf("run id:   %s", head$run_id %||% "NA"),
-    sprintf("manifest: %s", head$manifest_hash %||% "NA"),
     sprintf("agents:   %s", head$agents %||% "NA"),
     sprintf("created:  %s", head$created_at %||% "NA"),
     sprintf("calls: %s | tokens sent: %s | tokens received: %s",

@@ -1,30 +1,23 @@
-# guardrails.R ----------------------------------------------------------------
-# Logged checks at three boundaries: an agent's inputs, its outputs, and its
-# tool calls. A guardrail is a named predicate; a failure becomes BOTH a typed
-# condition (loud to the caller) and a durable event (in the run's event graph),
-# never a silent drop. Guardrails attach to an agent and (later) to workflow
-# nodes; they are kept node-agnostic so the same objects serve both.
+# A guardrail records its verdict before a blocking failure stops the run.
 
 #' Define a guardrail
 #'
-#' A guardrail is a named check run at one boundary of an agent: its input (the
-#' user text), its output (the model's reply), or a tool call (a tool's name and
-#' arguments before it runs, or its result after). The check returns `TRUE` to
-#' pass, or a short reason string to fail. On failure the guardrail either
-#' blocks (raises a typed condition and records the event), warns, or merely
-#' flags; in every case the decision is recorded as an event, so a blocked input
-#' is analyzable rather than invisible.
+#' A guardrail checks user text, a model reply or a tool call. The
+#' agent records the decision even when the check stops the run.
+#' A tool check can prevent an action before it runs. A later check
+#' can inspect the result but cannot undo the action.
 #'
 #' @param name A short label for the guardrail (appears in events).
-#' @param check A function `(payload, context) -> TRUE | reason`. `payload` is
-#'   the text (input/output) or a `list(name=, arguments=, result=)` (tool).
-#'   `context` is a small list with `stage`, `agent`, and `phase` (`"pre"` or
-#'   `"post"` for tools). Return `TRUE` to pass, or a non-empty character reason
-#'   to fail.
-#' @param on_fail What to do on failure: `"block"` (raise
-#'   `llmragent_guardrail_block` and stop), `"warn"` (warn and continue), or
-#'   `"flag"` (record only). Default `"block"`.
-#' @param stage Which boundary: `"input"`, `"output"`, or `"tool"`.
+#' @param check A function of `payload` and `context`. Return `TRUE` to pass
+#'   or a reason as text to fail. Input and output checks receive text.
+#'   Tool checks receive a list with `name`, `arguments` and `result`.
+#'   The context gives the agent name and stage. For tools it also gives
+#'   the phase. In `"pre"`, arguments are a list and the result is `NULL`.
+#'   In `"post"`, arguments are JSON text and the result is available.
+#' @param on_fail The default `"block"` stops the run with
+#'   `llmragent_guardrail_block`. Use `"warn"` to continue with a warning
+#'   or `"flag"` to record the result without a warning.
+#' @param stage Choose `"input"`, `"output"` or `"tool"`.
 #' @return An object of class `agent_guardrail`.
 #' @seealso [guardrails()], [agent()]
 #' @examples
@@ -49,8 +42,8 @@ guardrail <- function(name, check,
 
 #' Collect guardrails
 #'
-#' Bundle one or more [guardrail()] objects to attach to an [agent()] via
-#' `agent(..., guardrails = guardrails(...))`.
+#' Use `agent(..., guardrails = guardrails(...))` to attach one or more
+#' [guardrail()] objects to an [agent()].
 #'
 #' @param ... [guardrail()] objects.
 #' @return An object of class `agent_guardrails` (a list).
@@ -82,7 +75,6 @@ print.agent_guardrails <- function(x, ...) {
   invisible(x)
 }
 
-# A typed condition for a blocked payload (catchable like the budget error).
 #' @keywords internal
 #' @noRd
 .guardrail_block <- function(name, stage, reason) {

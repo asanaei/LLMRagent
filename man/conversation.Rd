@@ -20,10 +20,9 @@ conversation(
 )
 }
 \arguments{
-\item{agents}{A list of \link{Agent} objects (names must be unique).}
+\item{agents}{A list of at least two \link{Agent} objects with distinct names.}
 
-\item{topic}{What the conversation is about; included in every speaker's
-instructions.}
+\item{topic}{Topic each speaker receives.}
 
 \item{opening}{Optional opening statement placed on the transcript before
 the first turn (attributed to \code{opening_by}).}
@@ -32,62 +31,55 @@ the first turn (attributed to \code{opening_by}).}
 
 \item{turn_policy}{One of \code{"round_robin"}, \code{"random"}, \code{"moderator"}.}
 
-\item{moderator}{An \link{Agent}; required for the moderator policy.}
+\item{moderator}{An \link{Agent} that chooses speakers for the moderator policy.}
 
-\item{max_turns}{Total number of utterances to collect.}
+\item{max_turns}{Maximum number of replies. The opening statement
+appears as turn zero and does not count toward this limit.}
 
-\item{stop_when}{Optional \verb{function(transcript_tibble) -> logical}; checked
-after every utterance.}
+\item{stop_when}{Optional function of the transcript. The discussion
+ends if it returns \code{TRUE} after a turn.}
 
-\item{instruction}{Extra instruction appended to every speaker's system
-message (e.g. "Answer in at most three sentences.").}
+\item{instruction}{Text to add to each speaker's system message.}
 
-\item{msg_mode}{Message construction for this run: \code{"roleflip"} (default) or
-\code{"flat"}. \code{NULL} (the default) uses \code{getOption("LLMRagent.msg_mode")}, else
-\code{"roleflip"}. An explicit value overrides the global option for this call
-only. See the Message construction section.}
+\item{msg_mode}{Use \code{"roleflip"} or \code{"flat"}. The default, \code{NULL},
+uses \code{getOption("LLMRagent.msg_mode")} or \code{"roleflip"} if unset.
+An explicit value applies only to this run.}
 
 \item{quiet}{If FALSE (default), utterances print as they arrive.}
 
 \item{...}{Passed to each agent's underlying LLMR call.}
 }
 \value{
-An object of class \code{agent_conversation}: a list with \code{transcript}
-(tibble: \code{turn}, \code{speaker}, \code{text}), \code{topic}, and \code{agents} (names).
+An \code{agent_conversation} list with \code{transcript}, \code{topic},
+\code{agents} (names) and \code{provenance}. The transcript has columns
+\code{turn}, \code{speaker} and \code{text}.
 }
 \description{
-Agents talk over a shared transcript. At each turn the next speaker (chosen
-by \code{turn_policy}) receives the full dialogue so far, attributed by name,
-plus an instruction to answer in character; the reply is appended and the
-next turn begins. The conversation ends after \code{max_turns} utterances or
-when \code{stop_when(transcript)} returns \code{TRUE}.
+Each speaker receives the discussion so far, and each reply is added
+to the transcript. The discussion ends at \code{max_turns} or when
+\code{stop_when(transcript)} returns \code{TRUE}.
 }
 \details{
-Turn policies:
-\itemize{
-\item \code{"round_robin"}: agents speak in the order given, repeatedly.
-\item \code{"random"}: a random speaker each turn, never the same agent twice in a
-row. Set a seed first (e.g. \code{set.seed(110)}) for a reproducible order.
-\item \code{"moderator"}: after each utterance the \code{moderator} agent chooses who
-speaks next (a structured one-token decision), which lets the moderator
-shape the turn order at the cost of one extra model call per turn.
-}
+By default, agents speak in list order. With \code{turn_policy = "random"}
+the function samples a speaker other than the last one. Set a seed
+before the call to reproduce the order.
 
-Replies are stateless (\link{Agent}'s \code{reply()}): the shared transcript is the
-single source of truth, so the same agents can be reused across
-conversations without cross-contamination.
+With \code{turn_policy = "moderator"} the moderator chooses the speaker
+before each turn, including the first. Each choice adds one model call.
+If the reply fails to name an eligible speaker, the function draws
+one at random, warns and records a \code{fallback} event with status
+\code{random_speaker}. Use the event table from \code{\link[=as_agent_run]{as_agent_run()}} to see it.
+
+Speakers use \verb{$reply()}, so their chat memory stays separate from the
+discussion. Their budget counters still accumulate across runs.
 }
 \section{Message construction}{
 
-By default each speaker sees the conversation role-flipped: its own prior
-turns are \code{assistant} messages and every other speaker's are labeled \code{user}
-messages (via \code{LLMR::transcript_as_messages()}), which marks what the model
-already said and reduces self-repetition.
-\code{msg_mode = "flat"} (or \code{options(LLMRagent.msg_mode = "flat")}) reverts to the
-legacy construction that pastes the whole attributed transcript into one
-\code{user} message -- useful for reproducing pre-0.7.x runs. The same control
-applies to the presets \code{\link[=debate]{debate()}}, \code{\link[=focus_group]{focus_group()}}, \code{\link[=interview]{interview()}}, and
-\code{\link[=deliberate]{deliberate()}}.
+By default, each speaker's own turns appear as \code{assistant} messages
+and other speakers' turns as labeled \code{user} messages. With
+\code{msg_mode = "flat"}, one user message contains the entire transcript.
+The same setting applies to \code{\link[=debate]{debate()}}, \code{\link[=focus_group]{focus_group()}}, \code{\link[=interview]{interview()}}
+and \code{\link[=deliberate]{deliberate()}}.
 }
 
 \examples{

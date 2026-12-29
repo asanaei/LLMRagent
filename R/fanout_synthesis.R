@@ -1,55 +1,42 @@
-# fanout_synthesis.R ---------------------------------------------------------
-# One strong model plans and synthesizes; many cheap models draft candidate answers in
-# parallel. For hard questions this keeps much of the strong model's quality while
-# making far fewer strong-model calls, and the intermediate products stay inspectable.
-
-#' Work a hard problem with one strong model and many cheap ones
+#' Combine independent drafts into one answer
 #'
-#' A four-stage orchestration:
+#' The coordinator proposes approaches to a problem. Each worker receives
+#' the problem and one approach. The coordinator combines successful drafts
+#' and can check the answer. The function stops if the coordinator returns
+#' no approaches or every worker fails.
 #'
-#' 1. **Plan** (strong model, 1 call): decompose the problem into
-#'    `n_approaches` genuinely different lines of attack.
-#' 2. **Work** (cheap model, `n_approaches` parallel calls): each line is
-#'    pursued independently, blind to the others.
-#' 3. **Synthesize** (strong model, 1 call): weigh the drafts against one
-#'    another, resolve contradictions, and write the answer.
-#' 4. **Verify** (strong model, 1 call, optional): attack the synthesized
-#'    answer; if a real flaw is found, one revision pass runs.
+#' The coordinator makes two calls without verification. A check adds one
+#' call and a revision adds another. Each approach the coordinator returns
+#' adds one worker call. These counts exclude retries.
 #'
-#' The economics: two to three strong-model calls regardless of how wide the
-#' fan-out is, with the bulk of tokens billed at the cheap model's rate. The
-#' returned object keeps every intermediate product, so you can audit what
-#' each worker contributed and what the verifier objected to.
-#'
-#' @param problem The problem statement (character scalar). Be complete:
-#'   workers see nothing but this and their assigned approach.
-#' @param strong_config An `LLMR::llm_config()` for the strong (planner /
-#'   synthesizer / verifier) model.
-#' @param cheap_config An `LLMR::llm_config()` for the cheap worker model.
-#' @param n_approaches Number of independent lines of attack (default 4).
-#' @param verify If TRUE (default), run the verification stage and one
-#'   revision round when the verifier finds a substantive flaw.
-#' @param quiet FALSE prints stage progress.
-#' @param ... Passed to `LLMR::call_llm_par()` for the worker stage
-#'   (e.g. `tries`, `progress`).
-#' @return A list of class `agent_fanout_result`:
+#' @param problem A single string that each worker can use on its own.
+#' @param strong_config An [LLMR::llm_config()] for the coordinator.
+#'   Choose a model that supports structured output.
+#' @param cheap_config An [LLMR::llm_config()] for the workers.
+#' @param n_approaches A whole number of at least two. The default is four.
+#' @param verify If `TRUE`, ask the coordinator to check its answer.
+#'   It revises once if it reports `sound = FALSE` and lists any flaws.
+#' @param quiet Set to `TRUE` to hide progress messages.
+#' @param ... Arguments to [LLMR::call_llm_par()] for the workers, such as `tries`.
+#' @return An `agent_fanout_result` list with these fields.
 #'   \describe{
 #'     \item{`answer`}{The final answer (character).}
-#'     \item{`plan`}{Tibble of approaches: `title`, `instructions`.}
-#'     \item{`workers`}{Tibble: `approach`, `output`, `success`, plus token
-#'       diagnostics from `LLMR::call_llm_par()`.}
-#'     \item{`verification`}{The verifier's structured critique (or NULL).}
+#'     \item{`plan`}{A tibble with `title` and `instructions` for each approach.}
+#'     \item{`workers`}{Worker results with `approach`, `response_text`,
+#'       `success` and token counts from [LLMR::call_llm_par()].}
+#'     \item{`verification`}{The verifier's critique, or `NULL` if verification
+#'       was off. An unreadable verdict has `status = "unparsed"` and
+#'       `sound = NA`. The function warns and keeps the draft.}
 #'     \item{`revised`}{TRUE when the revision pass ran.}
+#'     \item{`provenance`}{Run details and the coordinator's call records.}
 #'   }
 #' @examples
 #' \dontrun{
-#' strong <- LLMR::llm_config("deepseek", "deepseek-reasoner")
-#' cheap  <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.8)
+#' strong <- LLMR::llm_config("groq", "openai/gpt-oss-120b")
+#' cheap <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 #' out <- agent_fanout_synthesis(
-#'   "A city of 1M residents wants to halve traffic deaths in 5 years
-#'    with a budget of $40M. Propose the most cost-effective portfolio
-#'    of interventions, with rough numbers.",
-#'   strong_config = strong, cheap_config = cheap, n_approaches = 5
+#'   "How can a university test ways to get more course evaluations?",
+#'   strong_config = strong, cheap_config = cheap, n_approaches = 3
 #' )
 #' cat(out$answer)
 #' out$workers[, c("approach", "success")]
@@ -61,7 +48,9 @@ agent_fanout_synthesis <- function(problem, strong_config, cheap_config,
   stopifnot(is.character(problem), length(problem) == 1L, nzchar(problem))
   .check_config(strong_config, "strong_config")
   .check_config(cheap_config, "cheap_config")
-  n_approaches <- max(2L, as.integer(n_approaches))
+  n_approaches <- as.integer(n_approaches)
+  if (length(n_approaches) != 1L || is.na(n_approaches) || n_approaches < 2L)
+    stop("`n_approaches` must be at least 2.", call. = FALSE)
 
   # ---- 1. plan ----------------------------------------------------------------
   if (!quiet) cli::cli_text("{.strong [1/4]} planning with {strong_config$model} ...")
@@ -82,25 +71,12 @@ agent_fanout_synthesis <- function(problem, strong_config, cheap_config,
     ),
     required = list("approaches")
   )
-  # Accumulate the strong-model responses with their request context so the run
-  # object can build a faithful per-call provenance trail (the workers frame
-  # already carries the cheap-model records).
+  # Worker records come from the parallel result. Coordinator records are
+  # collected here with their request messages.
   strong_calls <- list()
   record_strong <- function(resp, request, stage) {
-    # A call that happened is always recorded. When its request hash cannot be
-    # computed, it is recorded without one; when no record can be built at all,
-    # the reply and its usage are kept and the call is marked "unrecorded".
-    # Each fallback warns.
-    rr <- tryCatch(LLMR::llm_response_record(resp, request = request,
-                                             config = strong_config), error = identity)
+    rr <- tryCatch(LLMR::llm_response_record(resp, config = strong_config), error = identity)
     record_error <- NULL
-    if (inherits(rr, "error")) {
-      first_error <- conditionMessage(rr)
-      rr <- tryCatch(LLMR::llm_response_record(resp), error = identity)
-      if (!inherits(rr, "error") && .usable_record(rr)) warning(sprintf(
-        "The %s call's request hash could not be computed (%s); it is recorded without one.",
-        stage, first_error), call. = FALSE)
-    }
     if (!.usable_record(rr)) {
       record_error <- if (inherits(rr, "error")) conditionMessage(rr) else
         "The response record is not a usable call row."
@@ -108,9 +84,6 @@ agent_fanout_synthesis <- function(problem, strong_config, cheap_config,
       warning("The reply was received, but its call record could not be constructed. ",
               record_error, call. = FALSE)
     } else rr$stage <- stage
-    # Keep the request messages and reply metadata alongside the record so the
-    # run object can emit a true LLMR audit log (request body included), not
-    # just a flat record. (Mirrors what Agent$account() stashes per call.)
     strong_calls[[length(strong_calls) + 1L]] <<- list(
       record = rr, record_error = record_error, stage = stage, request = request,
       provider = strong_config$provider %||% NA_character_,
@@ -135,7 +108,7 @@ agent_fanout_synthesis <- function(problem, strong_config, cheap_config,
   plan_parsed <- LLMR::llm_parse_structured(plan_resp)
   approaches <- plan_parsed$approaches %||% list()
   if (!length(approaches)) {
-    stop("The planner returned no approaches; inspect the model/config.", call. = FALSE)
+    stop("The planning model returned no usable approaches. Check `strong_config`.", call. = FALSE)
   }
   plan_tbl <- tibble::tibble(
     title = vapply(approaches, function(a) as.character(a$title %||% ""), character(1)),
@@ -160,7 +133,7 @@ agent_fanout_synthesis <- function(problem, strong_config, cheap_config,
   workers <- LLMR::call_llm_par(experiments, ...)
 
   ok <- workers$success %in% TRUE
-  if (!any(ok)) stop("All workers failed; inspect the cheap_config.", call. = FALSE)
+  if (!any(ok)) stop("All worker calls failed. Check `cheap_config`.", call. = FALSE)
   drafts <- paste(sprintf("### Worker %d: %s\n\n%s",
                           seq_len(sum(ok)),
                           workers$approach[ok],
@@ -203,8 +176,14 @@ agent_fanout_synthesis <- function(problem, strong_config, cheap_config,
       LLMR::enable_structured_output(strong_config, schema = verdict_schema),
       vmsg), vmsg, "verify")
     verification <- LLMR::llm_parse_structured(vresp)
-    flaws <- verification$flaws %||% list()
-    if (!isTRUE(verification$sound) && length(flaws)) {
+    sound <- verification[["sound"]]
+    flaws <- verification[["flaws"]]
+    if (!(isTRUE(sound) || isFALSE(sound)) || !is.list(flaws) ||
+        !is.null(names(flaws)) || !all(vapply(flaws, is.character, logical(1)))) {
+      verification <- list(status = "unparsed", sound = NA, flaws = NULL)
+      warning("The verifier's reply could not be read as a verdict. Soundness is unknown.",
+              call. = FALSE)
+    } else if (!sound && length(flaws)) {
       rmsg <- c(system = "Revise the answer to repair the listed flaws. Keep everything that was right.",
           user = paste0("PROBLEM:\n", problem,
                         "\n\nCURRENT ANSWER:\n", answer,
@@ -229,7 +208,7 @@ agent_fanout_synthesis <- function(problem, strong_config, cheap_config,
                          cheap_model = cheap_config$model),
            strong_calls = strong_calls,
            created_at = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
-           llmr_log = .llmragent_active_log())),
+           llmr_log = LLMR::llm_log_active()$path)),
     class = "agent_fanout_result"
   )
 }
@@ -237,21 +216,22 @@ agent_fanout_synthesis <- function(problem, strong_config, cheap_config,
 #' @exportS3Method as_agent_run agent_fanout_result
 as_agent_run.agent_fanout_result <- function(x, ...) {
   prov <- x$provenance
-  # Strong-model calls: build spans from the captured records, carrying the
-  # request body + reply metadata so the archive can emit a true audit log.
   spans <- lapply(prov$strong_calls, function(sc) {
     rr <- sc$record
+    note <- sc$stage
+    if (identical(sc$stage, "verify") && identical(x$verification$status, "unparsed"))
+      note <- "verify: unparsed"
     list(span_id = .llmragent_id("span"), parent_id = NA_character_,
          run_id = prov$run_id, agent_id = "strong",
          event_type = "call", status = if (!.usable_record(rr)) "unrecorded" else
            if (isTRUE(rr$success[[1]])) "ok" else "error",
-         started_at = Sys.time(), ended_at = Sys.time(),
+         started_at = as.POSIXct(NA), ended_at = as.POSIXct(NA),
          duration_s = rr[["duration_s"]][[1]] %||% NA_real_,
          tokens_sent = rr[["sent_tokens"]][[1]] %||% .usage_count(sc$usage$sent),
          tokens_received = rr[["rec_tokens"]][[1]] %||% .usage_count(sc$usage$rec),
-         tool = NA_character_, request_hash = rr[["request_hash"]][[1]] %||% NA_character_,
+         tool = NA_character_,
          response_id = rr[["response_id"]][[1]] %||% NA_character_,
-         note = sc$record_error %||% sc$stage %||% NA_character_,
+         note = sc$record_error %||% note %||% NA_character_,
          meta = list(record = if (.usable_record(rr)) rr[, setdiff(names(rr), "stage"), drop = FALSE] else NULL,
                      record_error = sc$record_error,
                      stage = sc$stage, request = sc$request,
@@ -259,10 +239,7 @@ as_agent_run.agent_fanout_result <- function(x, ...) {
                      model_version = sc$model_version, finish_reason = sc$finish_reason,
                      text = sc$text, usage = sc$usage))
   })
-  # Cheap workers: convert each response object in the workers frame. A failed
-  # worker has no response object, but it is still a call: it gets a failed
-  # record (with its request hash when the request is known), so the run's call
-  # level and diagnostics count it.
+  # Include failed workers in the call table even when they have no reply.
   w <- x$workers
   if (is.data.frame(w)) {
     for (i in seq_len(nrow(w))) {
@@ -275,7 +252,7 @@ as_agent_run.agent_fanout_result <- function(x, ...) {
                    any(c("response_text", "sent_tokens", "rec_tokens", "total_tokens", "finish_reason") %in% names(w))) {
           cols <- intersect(c("response_text", "provider", "model", "model_version",
             "finish_reason", "sent_tokens", "rec_tokens", "total_tokens", "success",
-            "error_message", "duration_s", "request_hash", "response_id", "reasoning_tokens",
+            "error_message", "duration_s", "response_id", "reasoning_tokens",
             "cached_tokens", "rowpack_row"), names(w))
           row <- w[i, cols, drop = FALSE]
           if (!"finish_reason" %in% names(row)) row$finish_reason <- NA_character_
@@ -285,10 +262,8 @@ as_agent_run.agent_fanout_result <- function(x, ...) {
         } else {
           msg <- if ("error_message" %in% names(w) && !is.na(w$error_message[i]))
             w$error_message[i] else "the worker call failed"
-          req <- if ("messages" %in% names(w)) w$messages[[i]] else NULL
           cfg <- if ("config" %in% names(w)) w$config[[i]] else NULL
-          tryCatch(LLMR::llm_response_record(simpleError(msg), request = req, config = cfg),
-                   error = function(e) LLMR::llm_response_record(simpleError(msg)))
+          LLMR::llm_response_record(simpleError(msg), config = cfg)
         }
       }, error = identity)
       record_error <- NULL
@@ -304,12 +279,11 @@ as_agent_run.agent_fanout_result <- function(x, ...) {
         event_type = "call", status = if (isTRUE(w$success[i])) {
           if (is.null(record_error)) "ok" else "unrecorded"
         } else "error",
-        started_at = Sys.time(), ended_at = Sys.time(),
+        started_at = as.POSIXct(NA), ended_at = as.POSIXct(NA),
         duration_s = if ("duration" %in% names(w)) w$duration[i] else resp$duration_s %||% NA_real_,
         tokens_sent = if ("sent_tokens" %in% names(w)) w$sent_tokens[i] else .usage_count(resp$usage$sent),
         tokens_received = if ("rec_tokens" %in% names(w)) w$rec_tokens[i] else .usage_count(resp$usage$rec),
         tool = NA_character_,
-        request_hash = if (!is.null(rr)) rr[["request_hash"]][[1]] %||% NA_character_ else NA_character_,
         response_id = if (!is.null(rr)) rr[["response_id"]][[1]] %||% NA_character_ else NA_character_,
         note = record_error %||% paste0("worker:", w$approach[i]),
         meta = list(record = rr, record_error = record_error,
@@ -322,8 +296,7 @@ as_agent_run.agent_fanout_result <- function(x, ...) {
   prov$participants <- tibble::tibble(
     agent_id = c("strong", "worker"),
     name = c(prov$design$strong_model %||% "strong", prov$design$cheap_model %||% "worker"),
-    provider = NA_character_, model = c(prov$design$strong_model, prov$design$cheap_model),
-    persona_hash = NA_character_)
+    provider = NA_character_, model = c(prov$design$strong_model, prov$design$cheap_model))
   prov$agents <- list()
   .run_from_provenance(prov, artifacts = list(plan = x$plan, workers = x$workers))
 }
@@ -333,6 +306,7 @@ print.agent_fanout_result <- function(x, ...) {
   cat(sprintf("<agent_fanout_result | %d approaches | %d/%d workers ok | revised: %s>\n\n",
               nrow(x$plan), sum(x$workers$success %in% TRUE), nrow(x$workers),
               x$revised))
+  if (identical(x$verification$status, "unparsed")) cat("Verification: unparsed\n")
   cat(x$answer, "\n")
   invisible(x)
 }

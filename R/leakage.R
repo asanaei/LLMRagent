@@ -1,59 +1,43 @@
-# leakage.R --------------------------------------------------------------------
-# A read-only diagnostic for state leakage across the cells of an experiment.
-# The anti-pattern: a run_fn that closes over an agent built *outside* the
-# function, so every cell shares one live instance and its memory, counters,
-# and identity bleed from cell to cell. Each cell should build its agents
-# inside the function so it starts clean. Because every Agent carries a stable
-# id (assigned at construction), the same id appearing in two cells is the
-# tell: fresh-per-cell agents get distinct ids. This checks; it never enforces.
-
 #' Detect shared state across experiment cells
 #'
-#' `check_state_leakage()` inspects the cells of an [agent_experiment()] (or a
-#' plain list of convertible results) and reports whether any cell shares a live
-#' agent with another. A correct experiment builds its agents *inside*
-#' `run_fn`, so each cell gets fresh agents with distinct ids; an agent built
-#' once *outside* `run_fn` and reused leaks its memory and identity across
-#' cells, which silently couples conditions that should be independent.
+#' The function compares agent IDs and message text across cells.
+#' Build agents inside `run_fn` when cells should be independent.
 #'
-#' The check is read-only: every cell is converted through [as_agent_run()]. A
-#' cell that cannot be examined (a failed cell, a result off the provenance
-#' path such as a number or reply text, or a result whose conversion fails) is
-#' not treated as evidence either way, so when any cell is unexamined and no
-#' leak is found, the check is inconclusive: `clean` is `NA` and a warning
-#' names the reasons. Two kinds of leak are reported:
+#' `shared_agent_instance` means the same agent ID appears in two cells.
+#' `memory_bleed` means the cells also share message content for that
+#' ID. The comparison alone cannot tell when the message entered memory.
 #'
-#' - `shared_agent_instance`: one `agent_id` participates in two different
-#'   cells. Distinct cells with a fresh agent each cannot collide on an id, so
-#'   a shared id is direct evidence of one reused instance.
-#' - `memory_bleed`: a stronger signal on top of a shared id, raised when the
-#'   later cell's agent memory already contains content hashed from the earlier
-#'   cell, i.e. the agent literally remembers the prior condition.
+#' The function skips cells with a `NULL` result or a result it cannot
+#' convert with [as_agent_run()]. A run with no agent IDs still counts
+#' as examined. The function warns and returns `NA` for `clean` if it
+#' skips any cells and finds no shared ID.
 #'
-#' @param x An [agent_experiment()] result (the tibble with a `result`
-#'   list-column), or a plain list whose elements are [Agent]s or `agent_run`
-#'   objects (each element treated as one cell).
-#' @return An object of class `agent_leakage_report`: a list with `leaks` (a
-#'   tibble with columns `cell_i`, `cell_j`, `agent_id`, `kind`, `evidence`),
-#'   `clean` (`TRUE` when every cell was examined and no leak was found,
-#'   `FALSE` when a leak was found, `NA` when no leak was found but some cells
-#'   could not be examined), `n_cells`, `n_examined`, and `unexamined` (a
-#'   tibble with columns `cell` and `reason`).
+#' @param x An [agent_experiment()] result with a `result` list column, or
+#'   a plain list of [Agent]s or `agent_run` objects. Each list element
+#'   counts as one cell.
+#' @return An `agent_leakage_report` list. `leaks` is a tibble with columns
+#'   `cell_i`, `cell_j`, `agent_id`, `kind` and `evidence`. `clean` is `TRUE`
+#'   if every cell was examined and no leak was found, `FALSE` if a leak was
+#'   found, and `NA` if no leak was found but some cells could not be examined.
+#'   `unexamined` is a tibble with columns `cell` and `reason`. The list also
+#'   contains `n_cells` and `n_examined`.
 #' @examples
 #' \dontrun{
 #' design <- data.frame(framing = c("gains", "losses"))
 #'
-#' # leaks: one agent is built once and reused by every cell
+#' # Both cells use the same agent.
 #' shared <- agent("S", LLMR::llm_config("groq", "openai/gpt-oss-20b"))
 #' bad <- agent_experiment(design, reps = 1, run_fn = function(cond, rep) {
-#'   shared$chat(cond$framing); shared
+#'   shared$chat(cond$framing)
+#'   shared
 #' })
 #' check_state_leakage(bad)          # clean = FALSE
 #'
-#' # clean: a fresh agent is built inside every cell
+#' # Each cell gets its own agent.
 #' good <- agent_experiment(design, reps = 1, run_fn = function(cond, rep) {
 #'   a <- agent("S", LLMR::llm_config("groq", "openai/gpt-oss-20b"))
-#'   a$chat(cond$framing); a
+#'   a$chat(cond$framing)
+#'   a
 #' })
 #' check_state_leakage(good)         # clean = TRUE
 #' }
@@ -64,12 +48,8 @@ check_state_leakage <- function(x) {
   n_cells <- cells$n
   results <- cells$results
 
-  # Per cell: the participating agent_ids and the set of content hashes found
-  # in that cell's agent memory (state level). A cell that cannot be examined
-  # contributes no evidence and is recorded with its reason, so that the report
-  # never calls an unexamined experiment clean.
-  ids    <- vector("list", n_cells)   # character vector of agent_ids per cell
-  hashes <- vector("list", n_cells)   # named list: agent_id -> char vec of content hashes
+  ids <- vector("list", n_cells)
+  messages <- vector("list", n_cells)
   reason <- rep(NA_character_, n_cells)
   for (i in seq_len(n_cells)) {
     res <- results[[i]]
@@ -85,8 +65,8 @@ check_state_leakage <- function(x) {
         info <- NULL
       }
     }
-    ids[[i]]    <- if (is.null(info)) character(0) else info$ids
-    hashes[[i]] <- if (is.null(info)) list()      else info$hashes
+    ids[[i]] <- if (is.null(info)) character(0) else info$ids
+    messages[[i]] <- if (is.null(info)) list() else info$messages
   }
   unexamined <- tibble::tibble(cell = which(!is.na(reason)),
                                reason = reason[!is.na(reason)])
@@ -99,18 +79,12 @@ check_state_leakage <- function(x) {
     for (j in j_seq[j_seq > i]) {
       shared_ids <- intersect(ids_i, ids[[j]])
       for (aid in shared_ids) {
-        # Shared instance: the same id lives in two distinct cells.
         leaks[[length(leaks) + 1L]] <- list(
           cell_i = i, cell_j = j, agent_id = aid,
           kind = "shared_agent_instance",
           evidence = sprintf("agent_id %s participates in cells %d and %d",
                              aid, i, j))
-        # Memory bleed: the later cell's memory for this id already holds
-        # content hashed from the earlier cell. Stronger evidence than a shared
-        # id alone; derived from hash overlap, no API and no content stored.
-        hi <- hashes[[i]][[aid]] %||% character(0)
-        hj <- hashes[[j]][[aid]] %||% character(0)
-        carried <- intersect(hi, hj)
+        carried <- intersect(messages[[i]][[aid]], messages[[j]][[aid]])
         if (length(carried)) {
           leaks[[length(leaks) + 1L]] <- list(
             cell_i = i, cell_j = j, agent_id = aid,
@@ -170,34 +144,15 @@ check_state_leakage <- function(x) {
        call. = FALSE)
 }
 
-# For one cell's result, return its participating agent_ids and, per agent_id,
-# the set of llm_hash()ed memory contents at that point. Non-convertible cells
-# (a bare number, a string) raise inside as_agent_run() and are caught upstream.
-#' @keywords internal
-#' @noRd
 .leakage_cell_info <- function(res) {
-  if (is.null(res)) return(list(ids = character(0), hashes = list()))
   run <- as_agent_run(res)
-  parts <- run$participants
-  ids <- if (is.data.frame(parts) && "agent_id" %in% names(parts)) {
-    unique(as.character(parts$agent_id))
-  } else character(0)
+  ids <- unique(as.character(run$participants$agent_id))
   ids <- ids[!is.na(ids) & nzchar(ids)]
-
-  st <- tryCatch(as_tibble(run, "state"), error = function(e) NULL)
-  hashes <- list()
-  if (is.data.frame(st) && nrow(st) &&
-      all(c("agent_id", "content") %in% names(st))) {
-    for (aid in unique(as.character(st$agent_id))) {
-      txt <- st$content[as.character(st$agent_id) == aid]
-      txt <- txt[!is.na(txt)]
-      if (length(txt)) {
-        hashes[[aid]] <- vapply(txt, function(z) LLMR::llm_hash(z),
-                                character(1), USE.NAMES = FALSE)
-      }
-    }
-  }
-  list(ids = ids, hashes = hashes)
+  state <- as_tibble(run, "state")
+  if (!all(c("agent_id", "content") %in% names(state)))
+    stop("The memory table lacks agent IDs or message text.", call. = FALSE)
+  keep <- !is.na(state$content)
+  list(ids = ids, messages = split(state$content[keep], state$agent_id[keep]))
 }
 
 #' @export

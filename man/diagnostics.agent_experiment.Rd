@@ -2,12 +2,13 @@
 % Please edit documentation in R/methods_llmr.R
 \name{diagnostics.agent_experiment}
 \alias{diagnostics.agent_experiment}
-\title{Machine-readable diagnostics for an agent experiment}
+\title{Summarize experiment cells}
 \usage{
 \method{diagnostics}{agent_experiment}(x, ...)
 }
 \arguments{
-\item{x}{An \code{\link[=agent_experiment]{agent_experiment()}} result (a tibble of class \code{agent_experiment}).}
+\item{x}{An \code{\link[=agent_experiment]{agent_experiment()}} result (a tibble of class
+\code{agent_experiment}).}
 
 \item{...}{Unused.}
 }
@@ -17,11 +18,11 @@ A one-row tibble with \code{n_cells}, \code{n_failed}, \code{n_ok},
 \code{n_conditions} and \code{reps}.
 }
 \description{
-Returns the cell-level health numbers behind an \code{\link[=agent_experiment]{agent_experiment()}} result:
-how many cells ran, how many failed, the failure rate, and the total
-wall-clock seconds. When the frame carries a \code{rep} column, the number of
-distinct conditions and the replication count are reported too. Robust to a
-frame missing the \code{error}, \code{duration}, or \code{rep} columns.
+The function counts failed cells using the \code{error} column.
+\code{total_duration_s} is the sum of cell durations, which can overlap
+when cells run in parallel. If \code{rep} is present, \code{n_conditions} is the
+row count divided by the number of distinct replication numbers. Use
+the complete experiment for this calculation.
 }
 \seealso{
 \code{\link[=agent_experiment]{agent_experiment()}}, \code{\link[=report]{report()}}

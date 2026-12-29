@@ -1,0 +1,78 @@
+---
+title: "Keep a record of an agent study"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Keep a record of an agent study}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+Use a separate log file for each study. LLMR records model calls as
+they happen. The saved run lets you inspect the study in R later.
+
+## Record a pilot interview
+
+Enable the log before the first call. This example saves a completed
+interview. It restores the prior log setting even if a call fails.
+
+```{r pilot, eval=FALSE}
+library(LLMRagent)
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+previous <- LLMR::llm_log_enable("travel.jsonl")
+tryCatch({
+  pilot <- interview(
+    interviewer = agent("Interviewer", cfg),
+    respondent = agent("Rider", cfg, persona = "You commute by bus."),
+    topic = "Travel to work",
+    questions = c("How do you get to work?", "What delays you?"),
+    follow_up = FALSE
+  )
+  saveRDS(as_agent_run(pilot), "travel.rds")
+}, finally = LLMR::llm_log_enable(previous))
+```
+
+The log includes messages and raw replies by default. The run can also
+contain private text and R functions. Keep both files private and load
+RDS files only from sources you trust.
+
+## Read the run
+
+Each row of the utterance table gives one turn. The call table gives
+one row per model round, including failures. Use the event table to
+see which checks ran. The tool table shows arguments and results as
+text. The state table shows available chat memory. An interview uses
+stateless replies, so this table can be empty.
+
+```{r tables, eval=FALSE}
+library(LLMRagent)
+run <- readRDS("travel.rds")
+tibble::as_tibble(run, level = "utterance")
+tibble::as_tibble(run, level = "call")
+tibble::as_tibble(run, level = "event")
+tibble::as_tibble(run, level = "tool")
+tibble::as_tibble(run, level = "state")
+diagnostics(run)
+report(run)
+```
+
+Use `view_run(run)` to browse the exchange. To add a closing note to
+the report, set `limits_note` to your own text or use `TRUE` for a note
+about simulated populations.
+
+## Read the model calls
+
+Read the log to inspect what the provider received and returned.
+Use `response_id` to match a call to its log entry when the provider
+supplies an ID. The first record here belongs to the first question.
+
+```{r log, eval=FALSE}
+calls <- LLMR::llm_log_read("travel.jsonl")
+calls[, c("model", "success", "response_text")]
+calls$record[[1]]$request
+calls$record[[1]]$response
+```
+
+Parallel experiments also write to the active log. If you intend to
+repeat an experiment with the same replies, set `reuse = TRUE` when you
+enable the log before the first run. LLMRagent then runs the cells in
+one process so repeated requests keep their order.

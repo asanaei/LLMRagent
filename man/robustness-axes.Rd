@@ -7,7 +7,7 @@
 \alias{vary_prompt}
 \alias{vary_persona}
 \alias{vary_option_order}
-\title{Robustness perturbation axes}
+\title{Choose settings for a sensitivity check}
 \usage{
 vary_models(...)
 
@@ -20,37 +20,34 @@ vary_persona(...)
 vary_option_order(..., seed = NULL)
 }
 \arguments{
-\item{...}{For \code{vary_models}/\code{vary_temperature}, the levels (model names or
-temperatures). For \code{vary_prompt}, either named template strings or
-\code{paraphrase = n} with \verb{config =} to generate \code{n} paraphrases. For
+\item{...}{Model names for \code{vary_models} or temperatures for
+\code{vary_temperature}. For \code{vary_prompt}, either named template strings or
+\code{prompt} with \code{paraphrase = n} and \code{config} to request \code{n} paraphrases. For
 \code{vary_persona}, persona variants (strings or a \code{persona_set}). For
 \code{vary_option_order}, the orders (\code{"as_is"}, \code{"reverse"}, \code{"random"}).}
 
-\item{prompt}{For \code{vary_prompt(paraphrase=)}: the actual prompt text to
-paraphrase. The paraphrase set is generated once at build time and is the
-axis's levels (including the original as the baseline), so \code{run_fn}'s
-\code{perturb$prompt(x)} returns the cell's paraphrase, not a placeholder.}
+\item{prompt}{Text to paraphrase. The original wording is the first
+level. Use \code{perturb$prompt(x)} in \code{run_fn} to select the wording.}
 
-\item{paraphrase}{For \code{vary_prompt}: number of paraphrases to generate.}
+\item{paraphrase}{Number of paraphrases to request.}
 
-\item{config}{For \code{vary_prompt(paraphrase=)}: a generative config used once
-to draft the paraphrases (hashed into the manifest).}
+\item{config}{A model configuration for generating paraphrases.
+\code{\link[=agent_robustness]{agent_robustness()}} requests them once before running the cells.}
 
-\item{seed}{For \code{vary_option_order}: a seed for the \code{"random"} order, or
-\code{NULL} (the default) to draw each permutation from the session's random
-number stream, so that \code{set.seed()} before the battery makes the orders
-reproducible. A supplied seed makes the order reproducible on its own:
-every cell at the \code{"random"} level sees the same permutation, and the
-session's random number state is restored afterwards.}
+\item{seed}{Optional seed for \code{"random"} option order. A supplied
+seed gives each cell the same permutation for the same options
+and leaves R's random stream unchanged. With \code{NULL}, each call
+draws a permutation from the current stream.}
 }
 \value{
 An \code{agent_axis} object.
 }
 \description{
-Helpers that declare a perturbation axis for \code{\link[=agent_robustness]{agent_robustness()}}. Each
-returns a small spec the battery expands into design cells and applies to the
-inputs through the \code{perturb} argument of your \code{run_fn}. Bare vectors work too
-(\code{vary = list(model = c("a","b"))}).
+These helpers describe what to vary in \code{\link[=agent_robustness]{agent_robustness()}}. Each cell
+represents one replication of one design row at one combination of
+settings. Pass the settings in a named list, for example
+\code{vary = list(temperature = vary_temperature(0.2, 0.9))}.
+You can also use \code{vary = list(temperature = c(0.2, 0.9))}.
 }
 \seealso{
 \code{\link[=agent_robustness]{agent_robustness()}}

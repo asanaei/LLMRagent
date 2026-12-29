@@ -12,39 +12,50 @@ focus_group(
   n_questions = 3L,
   msg_mode = NULL,
   quiet = FALSE,
-  ...
+  ...,
+  prompt_templates = NULL
 )
 }
 \arguments{
 \item{moderator}{An \link{Agent} running the group.}
 
-\item{participants}{A list of \link{Agent}s.}
+\item{participants}{A list of at least two \link{Agent}s.}
 
-\item{topic}{The study topic (context for everyone).}
+\item{topic}{Topic for the participants and the moderator's summary.}
 
-\item{questions}{Character vector of questions. If NULL, the moderator
-drafts \code{n_questions} itself, which is useful for piloting.}
+\item{questions}{Questions to ask. If \code{NULL}, the moderator drafts them.}
 
 \item{n_questions}{Number of questions to draft when \code{questions} is NULL.}
 
-\item{msg_mode}{Message construction, \code{"roleflip"} (default) or \code{"flat"};
-\code{NULL} uses \code{getOption("LLMRagent.msg_mode")}. See \code{\link[=conversation]{conversation()}}.}
+\item{msg_mode}{Use \code{"roleflip"} or \code{"flat"}. By default, \code{NULL} uses
+\code{getOption("LLMRagent.msg_mode")} or \code{"roleflip"}. See \code{\link[=conversation]{conversation()}}.}
 
 \item{quiet}{FALSE prints the session live.}
 
 \item{...}{Passed to the underlying LLMR calls.}
+
+\item{prompt_templates}{A named list of replacement strings. See
+\code{\link[=debate]{debate()}} for the placeholder syntax and where the result stores them.
+Entries are \code{draft} (n_questions, topic), \code{neutrality}, \code{participant}
+(name, topic), \code{answer}, \code{reaction}, \code{question} (question), \code{turn_cue}
+(name), \code{summary_system}, \code{summary_topic} (topic), \code{summary_transcript}
+(transcript), and \code{dialogue_heading}.}
 }
 \value{
-An object of class \code{agent_focus_group}: a list with \code{transcript}
-(tibble: \code{turn}, \code{question_id}, \code{speaker}, \code{text}), \code{questions},
-\code{summary} (the moderator's synthesis), and \code{topic}. \code{as.data.frame()}
+An \code{agent_focus_group} list with \code{transcript}, \code{questions},
+\code{summary}, \code{topic} and \code{provenance}. The transcript has columns
+\code{turn}, \code{question_id}, \code{speaker} and \code{text}. \code{as.data.frame()}
 returns the transcript.
 }
 \description{
-The moderator puts each question to the group; every participant answers
-(speaking order rotates across questions so nobody speaks first every round);
-participants see the discussion so far, as in a real group. The moderator
-closes with a synthesis of themes and disagreements.
+Each participant answers each question and sees the discussion so far.
+Speaking order rotates after each question. The moderator summarizes
+the discussion at the end.
+}
+\details{
+Use \code{\link[=focus_group]{focus_group()}} for a fixed question list or one the moderator
+drafts. Use \code{FocusGroup::run_focus_group()} to vary who speaks next
+or to introduce an intervention during the discussion.
 }
 \examples{
 \dontrun{

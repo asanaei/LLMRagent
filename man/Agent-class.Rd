@@ -5,74 +5,66 @@
 \alias{Agent}
 \title{The Agent class}
 \description{
-The Agent class
+Use \code{\link[=agent]{agent()}} to create an agent. Call \verb{$chat()} to continue a conversation
+or \verb{$reply()} to ask a question without using memory. Use \verb{$ask_structured()}
+when you need fields you can extract in R.
 
-The Agent class
-}
-\details{
-Construct with \code{\link[=agent]{agent()}}, the package's only supported constructor. The
-methods documented here form the working interface of a constructed
-agent: \code{chat()} for stateful exchanges, \code{reply()} for stateless ones
-(used by \code{\link[=conversation]{conversation()}}), \code{ask_structured()} for schema-shaped answers,
-plus accessors for the trace, usage, and transcript. The generator itself
-is internal; its constructor arguments are not a public contract.
-
-The token columns sum the counts providers reported. \code{n_unknown_usage}
-counts model calls and embedding operations whose sent or received
-count was not reported; it is \code{NA} when the agent was restored from
-accounting, or resumed from an approval checkpoint, that did not keep
-this count. The counters include tool-loop
-rounds and embedding operations that have no call record of their own,
-so they need not equal \code{\link[=diagnostics]{diagnostics()}} over the agent's call level.
+The agent sums provider totals separately from input and output counts.
+A total can include thinking tokens absent from visible output.
+\code{n_unknown_usage} counts operations with missing input or output
+counts. It is \code{NA} if the saved agent or checkpoint lacks that count.
+The agent also counts calls to summarize or search \link{memory}.
+\code{\link[=diagnostics]{diagnostics()}} counts only the model rounds in the call table.
 }
 \keyword{internal}
 \section{Public fields}{
-\if{html}{\out{<div class="r6-fields">}}
-\describe{
-\item{\code{name}}{Display name, used in transcripts.}
+  \if{html}{\out{<div class="r6-fields">}}
+  \describe{
+    \item{\code{name}}{Display name, used in transcripts.}
 
-\item{\code{persona}}{System prompt: who the agent is and how it behaves.}
+    \item{\code{persona}}{Text describing the agent's role.}
 
-\item{\code{config}}{The LLMR model configuration.}
+    \item{\code{config}}{The LLMR model configuration.}
 
-\item{\code{tools}}{List of \code{LLMR::llm_tool()} objects available to the agent.}
+    \item{\code{tools}}{List of \code{LLMR::llm_tool()} objects available to the agent.}
 
-\item{\code{memory}}{The memory object (see \link{memory}).}
+    \item{\code{memory}}{The memory object (see \link{memory}).}
 
-\item{\code{budget}}{The \code{\link[=budget]{budget()}} limits.}
+    \item{\code{budget}}{The \code{\link[=budget]{budget()}} limits.}
 
-\item{\code{last_response}}{The \code{llmr_response} from the most recent call.}
-}
-\if{html}{\out{</div>}}
+    \item{\code{last_response}}{The most recent model response or \code{NULL} before a reply.}
+  }
+  \if{html}{\out{</div>}}
 }
 \section{Methods}{
 \subsection{Public methods}{
-\itemize{
-\item \href{#method-Agent-new}{\code{Agent$new()}}
-\item \href{#method-Agent-chat}{\code{Agent$chat()}}
-\item \href{#method-Agent-reply}{\code{Agent$reply()}}
-\item \href{#method-Agent-ask_structured}{\code{Agent$ask_structured()}}
-\item \href{#method-Agent-trace}{\code{Agent$trace()}}
-\item \href{#method-Agent-internal_spans}{\code{Agent$internal_spans()}}
-\item \href{#method-Agent-bind_run}{\code{Agent$bind_run()}}
-\item \href{#method-Agent-id}{\code{Agent$id()}}
-\item \href{#method-Agent-persona_frame}{\code{Agent$persona_frame()}}
-\item \href{#method-Agent-guardrail_set}{\code{Agent$guardrail_set()}}
-\item \href{#method-Agent-usage}{\code{Agent$usage()}}
-\item \href{#method-Agent-transcript}{\code{Agent$transcript()}}
-\item \href{#method-Agent-reset}{\code{Agent$reset()}}
-\item \href{#method-Agent-restore_accounting}{\code{Agent$restore_accounting()}}
-\item \href{#method-Agent-print}{\code{Agent$print()}}
-\item \href{#method-Agent-clone}{\code{Agent$clone()}}
-}
+  \itemize{
+    \item \href{#method-Agent-initialize}{\code{Agent$new()}}
+    \item \href{#method-Agent-chat}{\code{Agent$chat()}}
+    \item \href{#method-Agent-reply}{\code{Agent$reply()}}
+    \item \href{#method-Agent-ask_structured}{\code{Agent$ask_structured()}}
+    \item \href{#method-Agent-trace}{\code{Agent$trace()}}
+    \item \href{#method-Agent-internal_spans}{\code{Agent$internal_spans()}}
+    \item \href{#method-Agent-bind_run}{\code{Agent$bind_run()}}
+    \item \href{#method-Agent-id}{\code{Agent$id()}}
+    \item \href{#method-Agent-persona_frame}{\code{Agent$persona_frame()}}
+    \item \href{#method-Agent-guardrail_set}{\code{Agent$guardrail_set()}}
+    \item \href{#method-Agent-usage}{\code{Agent$usage()}}
+    \item \href{#method-Agent-transcript}{\code{Agent$transcript()}}
+    \item \href{#method-Agent-reset}{\code{Agent$reset()}}
+    \item \href{#method-Agent-restore_accounting}{\code{Agent$restore_accounting()}}
+    \item \href{#method-Agent-print}{\code{Agent$print()}}
+    \item \href{#method-Agent-clone}{\code{Agent$clone()}}
+  }
 }
 \if{html}{\out{<hr>}}
-\if{html}{\out{<a id="method-Agent-new"></a>}}
-\if{latex}{\out{\hypertarget{method-Agent-new}{}}}
-\subsection{Method \code{new()}}{
-Create an agent (prefer the \code{\link[=agent]{agent()}} constructor).
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$new(
+\if{html}{\out{<a id="method-Agent-initialize"></a>}}
+\if{latex}{\out{\hypertarget{method-Agent-initialize}{}}}
+\subsection{\code{Agent$new()}}{
+  Create an agent (prefer the \code{\link[=agent]{agent()}} constructor).
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$new(
   name,
   config,
   persona = NULL,
@@ -82,307 +74,310 @@ Create an agent (prefer the \code{\link[=agent]{agent()}} constructor).
   guardrails = NULL,
   quiet = FALSE,
   caller = NULL,
-  stream_caller = NULL
-)}\if{html}{\out{</div>}}
-}
-
-\subsection{Arguments}{
-\if{html}{\out{<div class="arguments">}}
-\describe{
-\item{\code{name}}{Display name.}
-
-\item{\code{config}}{An \code{LLMR::llm_config()}.}
-
-\item{\code{persona}}{System prompt; character scalar or NULL.}
-
-\item{\code{tools}}{List of \code{LLMR::llm_tool()} objects (or a single one).}
-
-\item{\code{memory}}{A memory object; default \code{memory_buffer(40)}.}
-
-\item{\code{budget}}{A \code{\link[=budget]{budget()}} object.}
-
-\item{\code{guardrails}}{Optional \code{\link[=guardrails]{guardrails()}} checks on inputs, outputs, and
+  stream_caller = NULL,
+  .resume = NULL
+)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{name}}{Display name.}
+      \item{\code{config}}{An \code{LLMR::llm_config()}.}
+      \item{\code{persona}}{One string, a \code{\link[=persona_frame]{persona_frame()}} or \code{NULL}.}
+      \item{\code{tools}}{List of \code{LLMR::llm_tool()} objects (or a single one).}
+      \item{\code{memory}}{A memory policy. The default is \code{memory_buffer(40)}.}
+      \item{\code{budget}}{A \code{\link[=budget]{budget()}} object.}
+      \item{\code{guardrails}}{Optional \code{\link[=guardrails]{guardrails()}} checks on inputs, outputs, and
 tool calls.}
-
-\item{\code{quiet}}{If TRUE, \code{chat()} does not print replies.}
-
-\item{\code{caller}}{Internal seam for tests: a function
+      \item{\code{quiet}}{If TRUE, \code{chat()} does not print replies.}
+      \item{\code{caller}}{Optional function for testing with signature
 \verb{(config, messages, tools, ...)} returning an \code{llmr_response}.}
-
-\item{\code{stream_caller}}{Internal seam for tests: a function
+      \item{\code{stream_caller}}{Optional function for testing with signature
 \verb{(config, messages, callback, ...)} returning an \code{llmr_response}.}
+      \item{\code{.resume}}{Internal continuation supplied by \code{\link[=resume_run]{resume_run()}}.}
+    }
+    \if{html}{\out{</div>}}
+  }
 }
-\if{html}{\out{</div>}}
-}
-}
+
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-chat"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-chat}{}}}
-\subsection{Method \code{chat()}}{
-Stateful exchange: the message and the reply are stored in
-memory, so consecutive calls form a conversation. Tools (if any) are
-executed automatically through LLMR's tool loop.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$chat(text, ..., stream = FALSE)}\if{html}{\out{</div>}}
-}
-
-\subsection{Arguments}{
-\if{html}{\out{<div class="arguments">}}
-\describe{
-\item{\code{text}}{User message (character scalar).}
-
-\item{\code{...}}{Passed to the underlying LLMR call (e.g. \code{tries}).}
-
-\item{\code{stream}}{If TRUE, print the reply token by token as it is
-generated (via \code{LLMR::call_llm_stream()}). Streaming is unavailable
-when the agent has tools; such calls fall back to the tool loop with
-a one-time warning.}
-}
-\if{html}{\out{</div>}}
-}
-\subsection{Returns}{
-The reply text, invisibly. The full \code{llmr_response} of the last
+\subsection{\code{Agent$chat()}}{
+  Ask a question using chat memory. The agent adds the
+message and reply to memory after a completed turn. A tool can pause
+the turn for approval.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$chat(text, ..., stream = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{text}}{User message (character scalar).}
+      \item{\code{...}}{Passed to the underlying LLMR call (e.g. \code{tries}).}
+      \item{\code{stream}}{If \code{TRUE}, print text as it arrives unless \code{quiet} is
+set. With tools, the agent warns and uses the regular tool loop.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    The reply text, invisibly. The full \code{llmr_response} of the last
 exchange is available as \verb{$last_response}.
+  }
 }
-}
+
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-reply"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-reply}{}}}
-\subsection{Method \code{reply()}}{
-Stateless exchange: persona and tools apply, but nothing
-is written to memory. \code{\link[=conversation]{conversation()}} uses this so the shared
-transcript remains the single source of truth.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$reply(messages, ...)}\if{html}{\out{</div>}}
-}
-
-\subsection{Arguments}{
-\if{html}{\out{<div class="arguments">}}
-\describe{
-\item{\code{messages}}{A character scalar, named character vector, or message
+\subsection{\code{Agent$reply()}}{
+  Return a reply without reading or changing chat memory.
+The agent can use tools and the call counts toward its budget.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$reply(messages, ...)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{messages}}{A character scalar, named character vector, or message
 list as accepted by \code{LLMR::call_llm()}. The persona is prepended as a
 system message when the input does not carry one.}
+      \item{\code{...}}{Passed to the underlying LLMR call.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    The reply text (character scalar).
+  }
+}
 
-\item{\code{...}}{Passed to the underlying LLMR call.}
-}
-\if{html}{\out{</div>}}
-}
-\subsection{Returns}{
-The reply text (character scalar).
-}
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-ask_structured"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-ask_structured}{}}}
-\subsection{Method \code{ask_structured()}}{
-Ask for a schema-shaped answer, parsed into an R list.
-Stateless (memory is not written); the reply is parsed locally.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$ask_structured(text, schema, ...)}\if{html}{\out{</div>}}
+\subsection{\code{Agent$ask_structured()}}{
+  Ask for a structured reply without chat memory or
+agent tools. The agent parses the reply in R.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$ask_structured(text, schema, ...)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{text}}{A question or a message list accepted by \code{\link[LLMR:call_llm]{LLMR::call_llm()}}.
+The agent adds its persona if the messages lack a system message.}
+      \item{\code{schema}}{A JSON Schema (R list).}
+      \item{\code{...}}{Passed to the underlying LLMR call.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A list, or \code{NULL} if parsing fails. The response stays
+available in \verb{$last_response}.
+  }
 }
 
-\subsection{Arguments}{
-\if{html}{\out{<div class="arguments">}}
-\describe{
-\item{\code{text}}{The question or instruction: a character scalar, or a message
-list as accepted by \code{LLMR::call_llm()} (the persona is prepended as a
-system message when the list has none).}
-
-\item{\code{schema}}{A JSON Schema (R list).}
-
-\item{\code{...}}{Passed to the underlying LLMR call.}
-}
-\if{html}{\out{</div>}}
-}
-\subsection{Returns}{
-The parsed object (list), or NULL when parsing failed; the raw
-reply stays available in \verb{$last_response}.
-}
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-trace"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-trace}{}}}
-\subsection{Method \code{trace()}}{
-The trace: one row per event (model calls, tool runs,
-memory compactions, retrieval embeddings, budget stops) with tokens
-and timing. This is a
-projection of the internal span store onto the legacy event vocabulary;
-richer event types (guardrail, approval, stream) and span linkage are
-available via \code{as_agent_run(agent)} and \code{tibble::as_tibble(run, "event")}.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$trace()}\if{html}{\out{</div>}}
+\subsection{\code{Agent$trace()}}{
+  List model calls and tool events, along with memory
+operations and budget stops. The token and duration columns are \code{NA}
+when unavailable. Use \code{tibble::as_tibble(as_agent_run(a), level = "event")}
+for guardrail checks and event IDs.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$trace()}
+    \if{html}{\out{</div>}}
+  }
 }
 
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-internal_spans"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-internal_spans}{}}}
-\subsection{Method \code{internal_spans()}}{
-The internal span store (one row per event, richer than
-\code{trace()}): the source the run object reads. Mainly for \code{as_agent_run()};
-most users want \code{trace()} or a run object.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$internal_spans()}\if{html}{\out{</div>}}
+\subsection{\code{Agent$internal_spans()}}{
+  Return the event records that \code{\link[=as_agent_run]{as_agent_run()}} uses.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$internal_spans()}
+    \if{html}{\out{</div>}}
+  }
 }
 
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-bind_run"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-bind_run}{}}}
-\subsection{Method \code{bind_run()}}{
-Bind this agent to an active run so its spans are stamped
-with \code{run_id}/\code{parent_id} (internal; used by the conversation and
-delegation machinery). Pass \code{run_id = NULL} to unbind.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$bind_run(run_id = NULL, parent = NA_character_)}\if{html}{\out{</div>}}
+\subsection{\code{Agent$bind_run()}}{
+  Tag the agent's events with the current run and parent IDs.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$bind_run(run_id = NULL, parent = NA_character_, context = NULL)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{run_id}}{The active run's id, or NULL to unbind.}
+      \item{\code{parent}}{A parent span id for nesting (e.g. a supervisor's tool span).}
+      \item{\code{context}}{Unused.}
+    }
+    \if{html}{\out{</div>}}
+  }
 }
 
-\subsection{Arguments}{
-\if{html}{\out{<div class="arguments">}}
-\describe{
-\item{\code{run_id}}{The active run's id, or NULL to unbind.}
-
-\item{\code{parent}}{A parent span id for nesting (e.g. a supervisor's tool span).}
-}
-\if{html}{\out{</div>}}
-}
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-id"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-id}{}}}
-\subsection{Method \code{id()}}{
-This agent's stable id (assigned at construction; used to
-attribute spans and to detect shared instances across experiment cells).
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$id()}\if{html}{\out{</div>}}
+\subsection{\code{Agent$id()}}{
+  Return the ID used by \code{\link[=check_state_leakage]{check_state_leakage()}}.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$id()}
+    \if{html}{\out{</div>}}
+  }
 }
 
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-persona_frame"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-persona_frame}{}}}
-\subsection{Method \code{persona_frame()}}{
-The agent's \code{persona_frame()} if one was supplied, else NULL
-(a plain-string persona). Used by the provenance layer for persona
-hashing and scope conditions.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$persona_frame()}\if{html}{\out{</div>}}
+\subsection{\code{Agent$persona_frame()}}{
+  Return the agent's \code{\link[=persona_frame]{persona_frame()}} or \code{NULL} if the agent has none.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$persona_frame()}
+    \if{html}{\out{</div>}}
+  }
 }
 
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-guardrail_set"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-guardrail_set}{}}}
-\subsection{Method \code{guardrail_set()}}{
-The agent's \code{\link[=guardrails]{guardrails()}} object, or NULL when none are
-attached. Used by the persistence and approval-checkpoint layers so a
-rebuilt agent keeps its policy.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$guardrail_set()}\if{html}{\out{</div>}}
+\subsection{\code{Agent$guardrail_set()}}{
+  Return the agent's \code{\link[=guardrails]{guardrails()}} or \code{NULL} if the agent has none.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$guardrail_set()}
+    \if{html}{\out{</div>}}
+  }
 }
 
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-usage"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-usage}{}}}
-\subsection{Method \code{usage()}}{
-Totals: calls made, tokens spent, tool calls, elapsed
-time, and the number of operations whose usage was not reported.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$usage()}\if{html}{\out{</div>}}
+\subsection{\code{Agent$usage()}}{
+  Summarize usage since the agent's first call.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$usage()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A one-row tibble with \code{calls}, \code{tokens_sent}, \code{tokens_received},
+\code{tokens_total}, \code{tool_calls}, \code{seconds}, and \code{n_unknown_usage}.
+  }
 }
 
-\subsection{Returns}{
-A one-row tibble with \code{calls}, \code{tokens_sent}, \code{tokens_received},
-\code{tokens_total}, \code{tool_calls}, \code{seconds}, and \code{n_unknown_usage}.
-}
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-transcript"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-transcript}{}}}
-\subsection{Method \code{transcript()}}{
-The agent's own conversation memory as a tibble.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$transcript()}\if{html}{\out{</div>}}
+\subsection{\code{Agent$transcript()}}{
+  Return the messages the memory policy supplies without
+a search query. With retrieval memory this includes only recent messages.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$transcript()}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    A tibble with columns \code{role} and \code{content}.
+  }
 }
 
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-reset"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-reset}{}}}
-\subsection{Method \code{reset()}}{
-Forget the conversation (memory only; trace and usage
-counters are kept, since money was spent).
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$reset()}\if{html}{\out{</div>}}
+\subsection{\code{Agent$reset()}}{
+  Clear chat memory and keep the trace and usage counters.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$reset()}
+    \if{html}{\out{</div>}}
+  }
 }
 
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-restore_accounting"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-restore_accounting}{}}}
-\subsection{Method \code{restore_accounting()}}{
-Restore accounting after \code{\link[=load_agent]{load_agent()}} (internal). Call,
-token, and tool counters carry over so budgets stay binding across
-sessions; the wall-clock budget restarts. Accounting saved without
-\code{n_unknown_usage} restores that count as \code{NA}.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$restore_accounting(usage = NULL, spans = NULL, agent_id = NULL)}\if{html}{\out{</div>}}
-}
-
-\subsection{Arguments}{
-\if{html}{\out{<div class="arguments">}}
-\describe{
-\item{\code{usage}}{A list or one-row frame with \code{calls}, \code{tokens_sent},
-\code{tokens_received}, \code{tool_calls}, and optionally \code{n_unknown_usage}.}
-
-\item{\code{spans}}{A list of span records as returned by \verb{$internal_spans()}.}
-
-\item{\code{agent_id}}{The agent's persisted id (so a reloaded agent keeps its
+\subsection{\code{Agent$restore_accounting()}}{
+  Restore the saved counters. Loading restarts the time
+limit. If the saved data lack \code{n_unknown_usage}, its value is \code{NA}.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$restore_accounting(usage = NULL, spans = NULL, agent_id = NULL)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{usage}}{A list or one-row frame with \code{calls}, \code{tokens_sent},
+\code{tokens_received} and \code{tool_calls}. It can also supply \code{tokens_total}
+and \code{n_unknown_usage}.}
+      \item{\code{spans}}{A list of span records as returned by \verb{$internal_spans()}.}
+      \item{\code{agent_id}}{The agent's persisted id (so a reloaded agent keeps its
 identity for leakage checks).}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    The agent, invisibly.
+  }
 }
-\if{html}{\out{</div>}}
-}
-\subsection{Returns}{
-The agent, invisibly.
-}
-}
+
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-print"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-print}{}}}
-\subsection{Method \code{print()}}{
-Compact printout. When some usage was not reported, a
+\subsection{\code{Agent$print()}}{
+  Compact printout. When some usage was not reported, a
 line says that the token totals include only recorded usage.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$print(...)}\if{html}{\out{</div>}}
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$print(...)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{...}}{Ignored.}
+    }
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Returns}{
+    The agent, invisibly.
+  }
 }
 
-\subsection{Arguments}{
-\if{html}{\out{<div class="arguments">}}
-\describe{
-\item{\code{...}}{Ignored.}
-}
-\if{html}{\out{</div>}}
-}
-\subsection{Returns}{
-The agent, invisibly.
-}
-}
 \if{html}{\out{<hr>}}
 \if{html}{\out{<a id="method-Agent-clone"></a>}}
 \if{latex}{\out{\hypertarget{method-Agent-clone}{}}}
-\subsection{Method \code{clone()}}{
-The objects of this class are cloneable with this method.
-\subsection{Usage}{
-\if{html}{\out{<div class="r">}}\preformatted{Agent$clone(deep = FALSE)}\if{html}{\out{</div>}}
+\subsection{\code{Agent$clone()}}{
+  The objects of this class are cloneable with this method.
+  \subsection{Usage}{
+    \if{html}{\out{<div class="r">}}
+    \preformatted{Agent$clone(deep = FALSE)}
+    \if{html}{\out{</div>}}
+  }
+  \subsection{Arguments}{
+    \if{html}{\out{<div class="arguments">}}
+    \describe{
+      \item{\code{deep}}{Whether to make a deep clone.}
+    }
+    \if{html}{\out{</div>}}
+  }
 }
 
-\subsection{Arguments}{
-\if{html}{\out{<div class="arguments">}}
-\describe{
-\item{\code{deep}}{Whether to make a deep clone.}
-}
-\if{html}{\out{</div>}}
-}
-}
 }

@@ -1,27 +1,17 @@
-# pipeline.R --------------------------------------------------------------------
-# Sequential handoffs: each agent transforms the previous agent's output. The
-# division of labor lives in the personas; the pipeline just moves the text.
-
 #' Run input through a chain of agents
 #'
-#' Each agent receives the previous agent's output as its message (the first
-#' receives `input`), transforms it according to its persona, and hands the
-#' result on. A common use is a fixed sequence of narrow specialists:
-#' extract, then translate, then critique. Each stage is easy to inspect,
-#' test, and swap.
-#'
-#' Stages are stateless (`reply()`), so the same agents can serve in several
-#' pipelines, and a pipeline can run many inputs without cross-contamination.
-#' Every intermediate product is kept: the returned `steps` tibble has one
-#' row per stage with the exact input and output of each agent.
+#' The first agent receives `input`. Each later agent receives only
+#' the reply from the preceding agent. The `steps` table keeps the input
+#' and output for each agent. The agents use `$reply()`, so their chat
+#' memory stays unchanged. Each call counts toward the agent's budget.
 #'
 #' @param agents A list of [Agent]s, in order. A single agent is allowed.
 #' @param input The text handed to the first agent.
 #' @param quiet If FALSE (default), each stage's output prints as it arrives.
 #' @param ... Passed to each agent's underlying LLMR call.
-#' @return An object of class `agent_pipeline_run`: a list with `steps`
-#'   (tibble: `step`, `agent`, `input`, `output`) and `output` (the final
-#'   text). `as.data.frame()` returns the steps.
+#' @return An `agent_pipeline_run` list with `steps`, `output` (the final
+#'   reply) and `provenance`. The `steps` table has columns `step`, `agent`,
+#'   `input` and `output`. `as.data.frame()` returns this table.
 #' @examples
 #' \dontrun{
 #' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.3)
@@ -31,16 +21,16 @@
 #'     agent("Extractor", cfg, persona =
 #'       "Extract every factual claim as a numbered list. Nothing else."),
 #'     agent("Checker", cfg, persona =
-#'       "For each numbered claim, mark VERIFIABLE or VAGUE, one line each."),
+#'       "Repeat each claim and label it VERIFIABLE or VAGUE."),
 #'     agent("Editor", cfg, persona =
-#'       "Rewrite the original message keeping only VERIFIABLE claims.")
+#'       "Write a paragraph using only the claims marked VERIFIABLE.")
 #'   ),
 #'   input = "Our app doubled retention, won three awards, and users love it."
 #' )
 #' run$output      # the final text
 #' run$steps       # every intermediate product
 #' }
-#' @seealso [agent_as_tool()] for model-directed (rather than fixed) routing.
+#' @seealso [agent_as_tool()] lets a model choose when to consult a specialist.
 #' @export
 agent_pipeline <- function(agents, input, quiet = FALSE, ...) {
   if (inherits(agents, "Agent")) agents <- list(agents)
@@ -51,7 +41,7 @@ agent_pipeline <- function(agents, input, quiet = FALSE, ...) {
   rc <- .run_open("pipeline",
                   design = list(stage_order = vapply(agents, function(a) a$name, character(1))),
                   agents = agents)
-  on.exit(for (a in agents) a$bind_run(NULL), add = TRUE)
+  on.exit(for (a in rc$agents) a$bind_run(NULL), add = TRUE)
   current <- as.character(input)[1]
   rows <- vector("list", length(agents))
   for (i in seq_along(agents)) {

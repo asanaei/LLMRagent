@@ -3,8 +3,9 @@
 \name{persona_frame}
 \alias{persona_frame}
 \alias{print.persona_frame}
+\alias{print.llmragent_persona_frame}
 \alias{as.character.persona_frame}
-\title{A persona as an auditable research object}
+\title{Describe a persona and record its source}
 \usage{
 persona_frame(
   text,
@@ -17,50 +18,38 @@ persona_frame(
 
 \method{print}{persona_frame}(x, ...)
 
+\method{print}{llmragent_persona_frame}(x, ...)
+
 \method{as.character}{persona_frame}(x, ...)
 }
 \arguments{
-\item{text}{The persona brief (character scalar): who this person is, what
-they want, how they speak. The only field the model sees.}
+\item{text}{A single string describing the persona.}
 
-\item{source}{Where the brief came from, e.g. \code{"synthetic"},
-\code{"interview-grounded"}, \code{"literature"}, or \code{NULL} if unrecorded.}
+\item{source}{Where the description came from, such as \code{"synthetic"} or
+\code{"interview-grounded"}. Use \code{NULL} if the source is unknown.}
 
-\item{scope}{Optional named list of scope conditions the persona is meant to
-hold under (e.g. \code{list(country = "US", year = 2024)}); recorded as
-provenance, not enforced.}
+\item{scope}{Optional named list of conditions such as
+\code{list(country = "US", year = 2024)}. The agent records them without
+enforcing them.}
 
-\item{attributes}{Optional named list of the dimensions varied to produce
-this brief (e.g. \code{list(age = "52", risk = "cautious")}).}
+\item{attributes}{Optional named list of traits such as \code{list(age = "52")}.}
 
-\item{variant_of}{Optional parent persona hash this frame was derived from.}
+\item{variant_of}{ID or name of the base persona, if any.}
 
-\item{id}{Optional explicit identifier; ignored for hashing (the \code{hash} is
-always content-derived) but kept on the object when supplied.}
+\item{id}{Optional identifier for the persona.}
 
 \item{x}{A \code{persona_frame}.}
 
 \item{...}{Ignored.}
 }
 \value{
-An object of class \code{persona_frame}: a list with \code{text}, \code{source},
-\code{scope}, \code{attributes}, \code{variant_of}, \code{id}, and \code{hash}.
+An object of classes \code{llmragent_persona_frame} and \code{persona_frame},
+a list with \code{text}, \code{source}, \code{scope}, \code{attributes}, \code{variant_of} and \code{id}.
 }
 \description{
-A \code{persona_frame} bundles the brief a model reads (\code{text}, the \emph{only} thing
-the model sees) with the provenance that makes a synthetic persona
-inspectable: its \code{source}, the \code{scope} conditions it is meant to hold under,
-the \code{attributes} that were varied to produce it, an optional \code{variant_of}
-parent hash, and a stable content \code{hash} (via \code{\link[=hash_persona]{hash_persona()}}). A frame is a
-drop-in replacement for a plain-string persona anywhere \code{\link[=agent]{agent()}} accepts
-one: \code{\link[=as.character]{as.character()}} returns its \code{text}, and the \link{Agent} reads \code{text}
-directly while keeping the frame for provenance.
-}
-\details{
-Provenance, not authority: a persona is a prompt with a provenance record, never a
-claim that the model speaks for the people it sketches. Pair with
-\code{\link[=persona_audit]{persona_audit()}} before trusting a brief, and with \code{\link[=persona_variants]{persona_variants()}} to
-turn one frame into a designed set.
+Pass the result to \code{\link[=agent]{agent()}} as \code{persona}. The agent uses \code{text} for its
+role and keeps the other fields for your records. \code{as.character()}
+returns the text.
 }
 \examples{
 p <- persona_frame(
@@ -71,8 +60,8 @@ print(p)
 as.character(p)            # the brief, usable wherever a string persona is
 cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 a <- agent("Voter", cfg, persona = p)   # the frame is accepted directly
-a$persona_frame()$hash                  # provenance is preserved
+a$persona_frame()$source
 }
 \seealso{
-\code{\link[=persona_variants]{persona_variants()}}, \code{\link[=persona_audit]{persona_audit()}}, \code{\link[=hash_persona]{hash_persona()}}, \code{\link[=agent]{agent()}}
+\code{\link[=persona_variants]{persona_variants()}}, \code{\link[=persona_audit]{persona_audit()}}, \code{\link[=agent]{agent()}}
 }

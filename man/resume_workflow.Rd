@@ -14,16 +14,16 @@ resume_workflow(
 )
 }
 \arguments{
-\item{x}{A paused/failed \code{agent_workflow_run}, its \code{checkpoint}, or a
-\code{checkpoint_dir} path (for a failed run, also pass \code{wf}).}
+\item{x}{A run that paused or failed, a gate checkpoint or the path
+to the checkpoint directory.}
 
-\item{wf}{The \code{agent_workflow} (required when \code{x} is a bare \code{checkpoint_dir}
-from a failed run, which carries no embedded workflow).}
+\item{wf}{Supply the workflow when \code{x} is a failed run or a directory path.
+A gate checkpoint includes its workflow.}
 
-\item{approve}{For a gated pause: \code{TRUE} to continue past the gate.}
+\item{approve}{Use \code{TRUE} to continue or \code{FALSE} to leave a gate paused.}
 
-\item{max_steps}{Loop guard for the continuation, counting the steps taken
-before it.}
+\item{max_steps}{Maximum number of steps, including those taken before
+resuming.}
 
 \item{quiet}{If \code{FALSE}, print progress.}
 
@@ -31,22 +31,20 @@ before it.}
 }
 \value{
 An \code{agent_workflow_run} whose \code{steps} lists the nodes visited in the
-continuation; the checkpoint directory keeps the whole event log.
+continuation. The checkpoint directory keeps the full log.
 }
 \description{
-Continues from the last good checkpoint without rerunning completed nodes. For
-a run paused at a human gate, supply \code{approve = TRUE} to proceed (or \code{FALSE}
-to stop). For a failed run, resume retries from the failed node; when the run
-failed in an edge predicate after its node completed, resume retries only
-the edge selection, so the node (and any model call it made) is not
-repeated. Pass the repaired workflow as \code{wf}. A gate whose edge selection
-failed pauses again once repaired, and still needs approval.
+A paused run continues past its gate when you approve it. A failed
+run retries the failed node or checks the outgoing edges again if
+the node finished.
 }
 \details{
-Restoring the saved state does not undo what a failed node did outside the
-workflow. Checkpoint directories written by earlier versions resume from
-the failed node, as they did before.
+The workflow checks \code{when} conditions on edges leaving a gate before
+pausing for approval (see \code{\link[=add_edge]{add_edge()}}). It skips an edge if its condition
+returns \code{FALSE}. An error gives the run status \code{"failed"}. After you fix
+the error and resume, the workflow checks the edges again and pauses for
+approval. Restoring the state cannot undo actions outside the workflow.
 }
 \seealso{
-\code{\link[=run_workflow]{run_workflow()}}, \code{\link[=fork_workflow]{fork_workflow()}}, \code{\link[=replay_run]{replay_run()}}
+\code{\link[=run_workflow]{run_workflow()}}, \code{\link[=fork_workflow]{fork_workflow()}}
 }

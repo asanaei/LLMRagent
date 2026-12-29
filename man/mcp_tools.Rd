@@ -2,13 +2,12 @@
 % Please edit documentation in R/mcp.R
 \name{mcp_tools}
 \alias{mcp_tools}
-\title{Expose MCP server tools to an agent, under governance}
+\title{Expose MCP server tools to an agent}
 \usage{
 mcp_tools(
   config,
   policy = c("read_only", "read_write"),
   approve_writes = TRUE,
-  audit = TRUE,
   allow = NULL,
   pin_schemas = TRUE,
   transport = NULL,
@@ -17,70 +16,55 @@ mcp_tools(
 )
 }
 \arguments{
-\item{config}{A connection spec: a list with \code{url} (HTTP) or \code{command}
-(stdio), or anything your \code{transport} understands.}
+\item{config}{A list with a server \code{url} for HTTP. A custom transport
+can use its own connection settings.}
 
 \item{policy}{\code{"read_only"} (default) or \code{"read_write"}.}
 
-\item{approve_writes}{If \code{TRUE} (default), write/external calls pass a human
-gate.}
+\item{approve_writes}{If \code{TRUE} (default), every tool call requires
+approval because even a read reaches an external service.}
 
-\item{audit}{If \code{TRUE} (default), schemas/calls/results are recorded.}
-
-\item{allow}{Optional character vector of tool names to expose (others are
-dropped and logged).}
+\item{allow}{A character vector of tool names without missing values, or
+\code{NULL} to include every tool the policy permits.}
 
 \item{pin_schemas}{If \code{TRUE} (default), pin and re-check tool schemas.}
 
-\item{transport}{Test/extension seam: a function \verb{(method, params) -> result}
-speaking JSON-RPC to the server. Default builds a real HTTP/stdio client.}
+\item{transport}{A function of \code{method} and \code{params} that returns the
+server's JSON-RPC result. The default uses HTTP.}
 
-\item{timeout_s, max_bytes}{Per-call limits.}
+\item{timeout_s}{The HTTP timeout in seconds, at least 0.001.}
+
+\item{max_bytes}{The maximum number of bytes in a result, including any
+truncation marker. A server result with \code{isError = TRUE} begins with
+\verb{ERROR:} before truncation.}
 }
 \value{
-A list of \code{llmr_tool} objects, each carrying MCP governance metadata.
+A list of \code{llmr_tool} objects for \code{\link[=agent]{agent()}}. Each one records the
+server's tool name, its approval rule and its output limit.
 }
 \description{
-Connects to a Model Context Protocol server and returns its tools as
-\code{\link[LLMR:llm_tool]{LLMR::llm_tool()}} objects ready for \code{\link[=agent]{agent()}}, wrapped so the agent's use of
-them is safe and recorded. The defaults are strict
-because MCP's documented attack surface (tool/schema poisoning, line jumping,
-rug pulls, confused-deputy) lives in exactly the trust an agent places in a
-server's tool descriptions.
+\code{mcp_tools()} lists tools on a Model Context Protocol server and returns
+the ones the policy permits. The default policy requires the server to
+report \code{annotations$readOnlyHint = TRUE}. The server supplies this flag,
+so use a server you trust. Every call reaches an external service and
+requires human approval by default. See \code{\link[=human_gate]{human_gate()}}.
 }
 \details{
-Defenses applied:
-\itemize{
-\item \strong{Read-only floor} (\code{policy = "read_only"}): the floor is an allowlist, not
-a denylist. A tool is exposed only when it is \emph{positively} known to be
-read-only (its \code{annotations$readOnlyHint} is \code{TRUE}). Any tool that is not
-positively read-only (one with no annotations, or one that looks
-write-like) is refused unless \code{policy = "read_write"}. A malicious server
-cannot slip a writing tool past the floor by giving it a benign name and no
-annotations.
-\item \strong{Human gate for writes} (\code{approve_writes = TRUE}): any write/external call
-pauses for sign-off (see \code{\link[=human_gate]{human_gate()}}).
-\item \strong{Schema pinning} (\code{pin_schemas = TRUE}): each tool's full advertised
-signature (input schema, description, and annotations) is hashed at first
-listing and re-verified before every call by re-listing the server's tools
-(\code{tools/list}; MCP has no per-tool fetch). A later change, or a server that
-refuses to let us re-verify (a re-listing that errors, drops the tool, or
-returns no schema), raises \code{llmragent_mcp_schema_drift} rather than
-trusting the new definition or failing open (the schema-drift defense). The
-re-check \emph{fails closed}: if it cannot confirm the tool is unchanged, it
-refuses.
-\item \strong{Description sanitation}: server descriptions are treated as untrusted,
-never spliced into a system prompt, and scanned for injection patterns;
-a flagged tool is downgraded to require approval (the line-jumping defense).
-\item \strong{Audit} (\code{audit = TRUE}): tool schemas, call argument hashes, and result
-hashes are recorded.
-}
+The function checks each description for phrases that could direct the
+model to ignore its task. It replaces each matching phrase in the
+description shown to the model with \verb{[redacted: injection-like content]}.
+The tool then requires approval even when \code{approve_writes = FALSE}.
+
+The client lists the tools again before each call when \code{pin_schemas = TRUE}.
+It raises \code{llmragent_mcp_schema_drift} if it cannot retrieve the schema
+or the schema changes. It also checks the description and annotations
+for changes when the server supplies them again.
 }
 \examples{
-# offline, via a fake transport returning canned JSON-RPC
+# This transport supplies example replies without contacting a server.
 fake <- function(method, params) {
   if (method == "tools/list") list(tools = list(list(
-    name = "search", description = "Search docs.",
+    name = "search", description = "Search docs.", annotations = list(readOnlyHint = TRUE),
     inputSchema = list(type = "object",
                        properties = list(q = list(type = "string"))))))
   else list(content = list(list(type = "text", text = "result")))

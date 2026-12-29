@@ -1,3 +1,15 @@
+# LLMRagent 0.9.0
+
+* Requires LLMR 0.10.0.
+* `prompt_templates` replaces the presets' wording.
+* `report()` omits the closing note by default.
+* Approval covers one call.
+* Resumed runs keep guardrails, memory and budgets.
+* Random speaker fallbacks and unreadable votes or verdicts trigger warnings.
+* Removed study archives, manifests, hashing helpers, workflow replay, claim checks and `mcp_tools(audit = )`.
+* Parallel experiments write to the LLMR log.
+* `mcp_tools()` offers only the tools you allow.
+
 # LLMRagent 0.8.2
 
 - LLMRagent requires LLMR 0.8.14 or later. An agent never runs a tool call

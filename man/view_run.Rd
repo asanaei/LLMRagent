@@ -2,7 +2,7 @@
 % Please edit documentation in R/inspector.R
 \name{view_run}
 \alias{view_run}
-\title{View a run as a self-contained HTML inspector}
+\title{Inspect a run in an HTML file}
 \usage{
 view_run(run, output = NULL, open = interactive())
 }
@@ -12,30 +12,24 @@ view_run(run, output = NULL, open = interactive())
 \item{output}{Path to write. Defaults to a temp file with extension \code{.html}.
 A missing parent directory is created.}
 
-\item{open}{If \code{TRUE} (the default in an interactive session) the file is
-opened with \code{\link[utils:browseURL]{utils::browseURL()}} after writing.}
+\item{open}{\code{TRUE} opens the file with \code{\link[utils:browseURL]{utils::browseURL()}} in an
+interactive session, where it is the default. The function ignores
+this argument in noninteractive sessions.}
 }
 \value{
 The output path, invisibly, with class \code{agent_inspector_path} (its
 print method reports where the file was written).
 }
 \description{
-\code{view_run()} renders an \link{agent_run} (or anything \code{\link[=as_agent_run]{as_agent_run()}} accepts)
-into a single self-contained HTML file: a header (kind, run id, short
-manifest hash, agents, creation time, total calls and tokens) followed by one
-table per grain (utterance, event, call, tool). Event rows carry an HTML
-anchor keyed by their \code{span_id}, and transcript and call cells that name a
-span link to it, so a reader can trace an utterance to the model call, span
-event, and tool output that produced it.
+The page summarizes a run and displays its transcript, events, calls
+and tool use. Where a table provides a matching event ID, a link takes
+you to that event.
 }
 \details{
-The inspector is a read-only view: it visualizes the substrate already captured by
-the run and derives nothing. It prefers \code{htmltools} when that package is
-installed; otherwise it builds the same content by hand with no optional
-dependencies. If no HTML page can be produced at all, it writes a structured
-text summary so the call still yields a file. A level that cannot be read
-is shown with the reason in place of its table, and the header marks
-figures that are unavailable or that include only reported token usage.
+If a table cannot be read, the page gives the reason in its place.
+The header marks unavailable figures and incomplete token counts.
+If the function cannot build the page with htmltools, it writes a
+simpler HTML page with a text summary and the same tables.
 }
 \examples{
 a <- agent("Ada", LLMR::llm_config("groq", "openai/gpt-oss-20b"), quiet = TRUE)
@@ -44,5 +38,5 @@ page
 unlink(page)
 }
 \seealso{
-\code{\link[=as_agent_run]{as_agent_run()}}, \code{\link[=agent_manifest]{agent_manifest()}}, \code{\link[=report]{report()}}
+\code{\link[=as_agent_run]{as_agent_run()}}, \code{\link[=report]{report()}}
 }

@@ -11,37 +11,51 @@ deliberate(
   options = c("yes", "no", "abstain"),
   msg_mode = NULL,
   quiet = FALSE,
-  ...
+  ...,
+  prompt_templates = NULL
 )
 }
 \arguments{
-\item{agents}{A list of \link{Agent}s.}
+\item{agents}{A list of at least two \link{Agent}s.}
 
-\item{proposal}{The proposal under deliberation (character scalar).}
+\item{proposal}{The proposal under deliberation, as a single string.}
 
 \item{rounds}{Discussion rounds before the vote (default 2). \code{rounds = 0}
-skips the discussion: the panel votes on the bare proposal.}
+sends the panel straight to the vote.}
 
 \item{options}{Vote options. Default \code{c("yes", "no", "abstain")}.}
 
-\item{msg_mode}{Message construction, \code{"roleflip"} (default) or \code{"flat"};
-\code{NULL} uses \code{getOption("LLMRagent.msg_mode")}. See \code{\link[=conversation]{conversation()}}.}
+\item{msg_mode}{Use \code{"roleflip"} or \code{"flat"}. By default, \code{NULL} uses
+\code{getOption("LLMRagent.msg_mode")} or \code{"roleflip"}. See \code{\link[=conversation]{conversation()}}.}
 
-\item{quiet}{FALSE prints the deliberation live.}
+\item{quiet}{If \code{FALSE}, print the discussion and the vote totals.}
 
 \item{...}{Passed to the underlying LLMR calls.}
+
+\item{prompt_templates}{A named list of replacement strings. See
+\code{\link[=debate]{debate()}} for the placeholder syntax and where the result stores them.
+Entries are \code{participant} (name), \code{proposal} (proposal), \code{position},
+\code{brevity}, \code{round} (round), \code{turn_cue} (name), \code{vote_system},
+\code{vote_proposal} (proposal), \code{vote_cue} (options), \code{vote_position}, and
+\code{dialogue_heading}.}
 }
 \value{
-An object of class \code{agent_deliberation}: a list with \code{transcript}
-(tibble: \code{turn}, \code{round}, \code{speaker}, \code{text}), \code{votes} (tibble: \code{voter},
-\code{vote}, \code{reason}), \code{tally} (table), \code{decision} (modal vote, NA on ties),
-and \code{proposal}. \code{as.data.frame()} returns the transcript.
+An \code{agent_deliberation} list with \code{transcript}, \code{votes}, \code{tally},
+\code{decision}, \code{proposal} and \code{provenance}. The transcript has columns
+\code{turn}, \code{round}, \code{speaker} and \code{text}. The vote table has columns
+\code{voter}, \code{vote} and \code{reason}. The decision is the most frequent choice,
+or \code{NA} for a tie or no valid votes. \code{as.data.frame()} returns the
+transcript.
+
+An unreadable vote or a choice outside \code{options} counts as missing.
+The function warns and records a \code{fallback} event with status \code{unparsed}.
+Use \code{tibble::as_tibble(as_agent_run(d), level = "event")} to see the
+event and its \code{note} for result \code{d}. See \code{\link[=as_agent_run]{as_agent_run()}}.
 }
 \description{
-Agents discuss a proposal for a fixed number of rounds (everyone speaks
-each round, seeing the discussion so far), then vote independently and
-privately through structured output. The tidy return supports comparing
-votes cast after deliberation with positions voiced during it.
+Every agent speaks once per round and sees the discussion so far.
+Each agent then votes without seeing the other votes. Compare the
+votes with the positions in the transcript.
 }
 \examples{
 \dontrun{
@@ -52,6 +66,7 @@ panel <- list(
   agent("Cyn",  cfg, persona = "A budget hawk.")
 )
 d <- deliberate(panel, "Adopt a four-day work week for one pilot year.")
-d$tally; d$decision
+d$tally
+d$decision
 }
 }

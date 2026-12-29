@@ -2,7 +2,7 @@
 % Please edit documentation in R/tool_governance.R
 \name{agent_tool}
 \alias{agent_tool}
-\title{Define a governed tool}
+\title{Give an agent an R function with limits}
 \usage{
 agent_tool(
   fn,
@@ -18,8 +18,8 @@ agent_tool(
 )
 }
 \arguments{
-\item{fn}{The R function to expose. Called with the model's arguments by
-name, exactly as in \code{\link[LLMR:llm_tool]{LLMR::llm_tool()}}.}
+\item{fn}{The R function given to the agent. It is called with the model's
+arguments by name, exactly as in \code{\link[LLMR:llm_tool]{LLMR::llm_tool()}}.}
 
 \item{name}{Tool name shown to the model.}
 
@@ -28,57 +28,49 @@ name, exactly as in \code{\link[LLMR:llm_tool]{LLMR::llm_tool()}}.}
 \item{parameters}{A named list of JSON-Schema properties, or a full schema
 object (as in \code{\link[LLMR:llm_tool]{LLMR::llm_tool()}}).}
 
-\item{required}{Character vector of required argument names.}
+\item{required}{Names of required arguments. A full schema supplies
+its own requirements.}
 
-\item{side_effects}{What the tool does in the world: \code{"read"} (default),
-\code{"write"}, \code{"external"} (reaches a network or service), or \code{"none"}.}
+\item{side_effects}{Use \code{"read"} (the default), \code{"write"}, \code{"external"}
+for a network or service call, or \code{"none"}.}
 
-\item{requires_approval}{If \code{TRUE}, each call pauses for human sign-off (see
-\code{\link[=human_gate]{human_gate()}}); the agent then runs a controllable tool loop so the pause
-is possible. Default \code{FALSE}.}
+\item{requires_approval}{Set this to \code{TRUE} to pause before each call
+and wait for a human decision. See \code{\link[=human_gate]{human_gate()}}.}
 
-\item{timeout_s}{Optional wall-clock limit per call (seconds). Timed calls
-run in a \code{callr} child process, which is terminated at the limit.}
+\item{timeout_s}{Optional elapsed-time limit per call (seconds). For timed
+calls, \code{callr} starts a separate R process, which is terminated at the limit.}
 
-\item{max_calls}{Maximum times this \strong{tool object} may run (\code{Inf} by
-default). A call beyond the limit is refused (the model is told, not the
-tool executed). The counter lives in the tool object, so it is shared if
-the same \code{agent_tool()} object is reused across agents or experiment cells;
-build a fresh tool per independent cell (as you would a fresh agent) when
-each cell should get its own budget.}
+\item{max_calls}{Maximum calls to this tool object. The default is
+unlimited. Each call beyond the limit returns a refusal message.
+Agents that share a tool also share its counter.
+Build a separate tool in each experiment cell for independent limits.}
 
-\item{max_bytes}{Maximum result size in bytes (as measured by
-\code{nchar(type = "bytes")}); a larger result is truncated at a character
-boundary within the cap and flagged.}
+\item{max_bytes}{Maximum size of the result text in bytes,
+including any truncation marker. The limit does not apply to the
+refusal message for \code{max_calls}.}
 }
 \value{
-An object of class \code{agent_tool} and \code{llmr_tool}, with its governance
-policy in the ordinary \code{governance} field.
+An object of class \code{agent_tool} and \code{llmr_tool}, with its rules
+and settings in the \code{governance} field.
 }
 \description{
-Like \code{\link[LLMR:llm_tool]{LLMR::llm_tool()}}, but the tool also declares how it behaves as a
-research instrument: whether it reads, writes, or reaches outside the
-session; whether a human must approve each call; and hard per-tool limits on
-the number of calls, wall-clock time, and result size. The returned object is
-an ordinary \code{llmr_tool}, so it passes to \code{\link[=agent]{agent()}} and the tool loop exactly
-as a plain tool does; the governance is carried alongside and enforced on
-every call.
+The model can ask the agent to call \code{fn}. You can require approval
+and limit how often the function runs. The \code{side_effects} setting
+describes the function without restricting what the R code can do.
 }
 \details{
-A tool's policy is folded into the study manifest
-via \code{\link[=hash_tool_spec]{hash_tool_spec()}}, so tightening a limit (a different apparatus) changes
-the manifest hash. Each invocation is recorded with the hashes of its
-arguments and result, its status, and its duration, surfaced at the \code{"tool"}
-level of \code{\link[=as_agent_run]{as_agent_run()}}.
+Use the \code{"tool"} table from \code{\link[=as_agent_run]{as_agent_run()}} to see the
+arguments and results. Some fields, including duration, can be \code{NA}.
 }
 \examples{
 lookup <- agent_tool(
-  function(city) paste0("22C in ", city),
-  name = "get_weather", description = "Current weather for a city.",
+  function(city) unname(c(Chicago = 12, Detroit = 8)[city]),
+  name = "sample_size",
+  description = "Sample size by city in a pilot survey.",
   parameters = list(city = list(type = "string")),
-  side_effects = "external", max_calls = 5
+  side_effects = "read", max_calls = 5
 )
 }
 \seealso{
-\code{\link[LLMR:llm_tool]{LLMR::llm_tool()}}, \code{\link[=hash_tool_spec]{hash_tool_spec()}}, \code{\link[=guardrail]{guardrail()}}, \code{\link[=human_gate]{human_gate()}}
+\code{\link[LLMR:llm_tool]{LLMR::llm_tool()}}, \code{\link[=guardrail]{guardrail()}}, \code{\link[=human_gate]{human_gate()}}
 }

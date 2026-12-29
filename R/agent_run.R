@@ -1,19 +1,10 @@
-# agent_run.R -----------------------------------------------------------------
-# The unified run object. Every high-level result (a chat agent, a conversation,
-# a preset, a pipeline, an experiment, a fanout synthesis result) converts to an
-# `agent_run` via as_agent_run(). The substrate (span records) is captured
-# eagerly and cheaply during a run; the run object and its tidy views are
-# projected on demand, so the trivial agent$chat("hi") path allocates nothing
-# extra. One accessor, as_tibble(run, level=), exposes the run at five grains
-# with stable columns.
+# Run views use recorded spans. Each table is built when requested.
 
 #' @importFrom tibble as_tibble
 NULL
 
 # ---- construction -----------------------------------------------------------
 
-# Build an agent_run from a normalized provenance list (run_id/kind/design/
-# spans/participants/...). Internal; users call as_agent_run().
 #' @keywords internal
 #' @noRd
 .new_agent_run <- function(prov) {
@@ -22,17 +13,16 @@ NULL
       run_id       = prov$run_id %||% .llmragent_id("run"),
       kind         = prov$kind %||% "run",
       design       = prov$design %||% list(),
+      prompt_templates = prov$prompt_templates,
       spans        = prov$spans %||% list(),
       participants = prov$participants %||% .empty_participants(),
       utterances   = prov$utterances %||% NULL,   # kind-specific transcript rows, when supplied
       artifacts    = prov$artifacts %||% list(),
       agents       = prov$agents %||% list(),
-      # Data-only record of the agents' tools, generation parameters, and
-      # memory when the run closed; NULL for a live view of a bare Agent.
+      # A completed run keeps the messages available when it ended.
       snapshot     = prov$snapshot %||% NULL,
       created_at   = prov$created_at %||% format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
       llmr_log     = prov$llmr_log %||% NULL,
-      claim_type   = prov$claim_type %||% NA_character_,
       pkg_versions = prov$pkg_versions %||% .llmragent_pkg_versions()
     ),
     class = "agent_run"
@@ -41,48 +31,44 @@ NULL
 
 .empty_participants <- function() {
   tibble::tibble(agent_id = character(0), name = character(0),
-                 provider = character(0), model = character(0),
-                 persona_hash = character(0))
+                 provider = character(0), model = character(0))
 }
 
 # ---- the generic ------------------------------------------------------------
 
-#' Convert an LLMRagent result to a unified run object
+#' Collect the records of a study
 #'
-#' `as_agent_run()` turns any high-level result into an `agent_run`: a single
-#' object that exposes a run at five levels through one tidy accessor,
-#' `tibble::as_tibble(run, level = c("utterance","event","call","tool","state"))`,
-#' and that backs [agent_manifest()], [archive_agent_study()],
-#' [diagnostics()], and [report()].
+#' Use `tibble::as_tibble(run, level = "call")` to get the call table.
+#' [diagnostics()] and [report()] summarize this table. Use [saveRDS()]
+#' to save the run. The `llmr_log` field gives the active log path, if any.
 #'
-#' Provenance is captured during every model call, so
-#' converting costs nothing during the run; the views are built on demand. For a
-#' bare [Agent], the result is a live view of the agent's session so far. A
-#' completed conversation, preset, or pipeline records its agents' tools,
-#' generation parameters, and memory as they were when it closed, so reusing or
-#' changing those agents later does not change its manifest or state view.
-#' Workflow runs are not converted; they keep their own checkpoint and replay
-#' record (see [run_workflow()]).
+#' Pass the [Agent] itself to collect its events and chat transcript so far.
+#' The state table shows the messages that `$transcript()` returns.
+#' Repeated conversions keep the same run ID. A conversation, preset or pipeline
+#' keeps a copy of the available memory when the run ends. Reusing the
+#' agents leaves this copy intact.
 #'
-#' The call level holds the stored [LLMR::llm_response_record()] rows. A tool
-#' exchange takes several model rounds but stores one record, for its final
-#' response, and memory compactions and embedding operations appear only as
-#' events. Records written under different LLMR versions are bound by column
-#' name; a column absent from some records is filled with missing values of
-#' the type the other records use. A call event whose record could not be
-#' built (status `"unrecorded"`) makes the call level an error that names the
-#' event, while the other levels remain available.
+#' `prompt_templates` contains the preset wording and, under `personas`,
+#' the wording for persona variants in participant order. An experiment
+#' keeps these lists under `cells` in design order. A workflow keeps its
+#' own record. See [run_workflow()].
 #'
-#' @param x An [Agent]; a conversation, debate, focus group, interview, or
-#'   deliberation; an `agent_pipeline_run`; an `agent_fanout_result`; an
-#'   `agent_experiment`; or an `agent_run`.
-#' @param ... Unused. `tibble::as_tibble()` also accepts the level name as
-#'   its second, unnamed argument.
-#' @return An object of class `agent_run`; `tibble::as_tibble()` returns the
-#'   requested level as a tibble.
+#' The call level holds one [LLMR::llm_response_record()] row per model
+#' round, including failed calls. Use `response_id` to match a call to
+#' its log entry when the provider supplies an ID.
+#' Calls to summarize or search [memory] appear only as events.
+#' The function combines records by column name and
+#' fills absent columns with missing values of the appropriate type. If a
+#' call has no readable record, requesting the call level raises an error
+#' that names the event. The other levels remain available.
+#'
+#' @param x An [Agent], an `agent_run` or the result of a conversation,
+#'   preset, pipeline, experiment or [agent_fanout_synthesis()].
+#' @param ... Unused by `as_agent_run()`. `tibble::as_tibble()` also
+#'   accepts the level name as its second unnamed argument.
+#' @return An `agent_run`. `tibble::as_tibble()` returns one table from it.
 #' @aliases agent_run
-#' @seealso [agent_manifest()], [archive_agent_study()], [diagnostics()],
-#'   [report()]
+#' @seealso [diagnostics()], [report()], [LLMR::llm_log_read()]
 #' @export
 as_agent_run <- function(x, ...) UseMethod("as_agent_run")
 
@@ -101,24 +87,26 @@ as_agent_run.default <- function(x, ...) {
 #' @export
 as_agent_run.Agent <- function(x, ...) {
   spans <- x$internal_spans()
-  # stamp a synthetic run id onto the live view (the agent is not inside a run)
-  rid <- .llmragent_id("run")
-  spans <- lapply(spans, function(s) { if (is.na(s$run_id %||% NA_character_)) s$run_id <- rid; s$agent_id <- s$agent_id %||% x$id(); s })
+  # The agent keeps its identity across saves. Preserve the run id on spans
+  # that already belong to a conversation or another shared run.
+  rid <- sub("^agent-", "run-", x$id())
+  spans <- lapply(spans, function(s) {
+    if (is.na(s$run_id %||% NA_character_)) s$run_id <- rid
+    s$agent_id <- s$agent_id %||% x$id()
+    s
+  })
   participants <- tibble::tibble(
     agent_id = x$id(), name = x$name,
     provider = x$config$provider %||% NA_character_,
-    model = x$config$model %||% NA_character_,
-    persona_hash = .agent_persona_hash(x))
+    model = x$config$model %||% NA_character_)
   utt <- .utterances_from_transcript(x$transcript(), speaker = x$name, rid = rid)
   .new_agent_run(list(
     run_id = rid, kind = "chat", design = list(),
+    prompt_templates = .run_templates(list(x)),
     spans = spans, participants = participants, utterances = utt,
-    agents = list(x), llmr_log = .llmragent_active_log()))
+    agents = list(x), llmr_log = LLMR::llm_log_active()$path))
 }
 
-# Classed multi-agent results carry a $provenance handle (from .run_close).
-# A shared worker turns it into an agent_run, optionally attaching kind-specific
-# transcript rows and artifacts.
 #' @keywords internal
 #' @noRd
 .run_from_provenance <- function(prov, utterances = NULL, artifacts = list(),
@@ -132,19 +120,16 @@ as_agent_run.Agent <- function(x, ...) {
 # ---- the tidy accessor ------------------------------------------------------
 
 #' @rdname as_agent_run
-#' @param level The grain to return: `"utterance"` (analysis grain),
-#'   `"event"` (every span), `"call"` (stored [LLMR::llm_response_record()]
-#'   rows), `"tool"` (tool invocations with arg/result hashes; a call that
-#'   was not run because its arguments did not parse or its reply was cut off
-#'   has status `"refused"`), or
-#'   `"state"` (each participating agent's memory at run end).
+#' @param level Choose `"utterance"` for the transcript, `"event"` for
+#'   recorded events or `"call"` for model rounds. `"state"` gives the
+#'   available chat memory. `"tool"` shows tool arguments and results
+#'   as text. The status is `"refused"` when [agent()] skips a
+#'   call because of its arguments or a truncated reply. A human rejection
+#'   has status `"denied"`.
 #' @exportS3Method tibble::as_tibble agent_run
 as_tibble.agent_run <- function(x, ..., level = c("utterance","event","call","tool","state")) {
   valid <- c("utterance","event","call","tool","state")
-  # The tibble::as_tibble() generic puts everything after `x` into `...`, so a
-  # positional level (as_tibble(run, "call")) lands in `...`, not `level`.
-  # Accept it positionally for ergonomics: if `level` was not named and the
-  # first unnamed dot is a valid level, use it.
+  # The generic passes a positional level through `...`.
   if (missing(level)) {
     dots <- list(...)
     nm <- names(dots)
@@ -170,7 +155,7 @@ as_tibble.agent_run <- function(x, ..., level = c("utterance","event","call","to
       event_type = character(0), status = character(0),
       started_at = as.POSIXct(character(0)), ended_at = as.POSIXct(character(0)),
       duration_s = numeric(0), tokens_sent = integer(0), tokens_received = integer(0),
-      tool = character(0), agent_id = character(0), request_hash = character(0),
+      tool = character(0), agent_id = character(0),
       response_id = character(0), note = character(0)))
   }
   do.call(rbind, lapply(x$spans, function(s) tibble::tibble(
@@ -186,12 +171,10 @@ as_tibble.agent_run <- function(x, ..., level = c("utterance","event","call","to
     tokens_received = cols(s, "tokens_received", NA_integer_),
     tool = cols(s, "tool", NA_character_),
     agent_id = cols(s, "agent_id", NA_character_),
-    request_hash = cols(s, "request_hash", NA_character_),
     response_id = cols(s, "response_id", NA_character_),
     note = cols(s, "note", NA_character_))))
 }
 
-# call level: the cached llm_response_record rows (16 cols) + run/span/agent ids.
 .run_calls <- function(x) {
   recs <- list()
   for (s in x$spans) {
@@ -217,11 +200,8 @@ as_tibble.agent_run <- function(x, ..., level = c("utterance","event","call","to
   .bind_records(recs)
 }
 
-# Bind one-row records by column name. Records written by different LLMR
-# versions can lack a column; it is filled with a missing value of the type the
-# other records use, and only columns present in some record enter the result.
-# Columns whose types cannot be combined (character with integer, say) are an
-# error rather than a silent coercion.
+# Response records can have different columns. Fill a missing column with
+# NA of the type used in the other records.
 .bind_records <- function(recs) {
   cols <- unique(unlist(lapply(recs, names), use.names = FALSE))
   family <- function(v) {
@@ -265,10 +245,8 @@ as_tibble.agent_run <- function(x, ..., level = c("utterance","event","call","to
     rows[[length(rows) + 1L]] <- tibble::tibble(
       run_id = s$run_id %||% x$run_id, span_id = s$span_id, agent_id = s$agent_id,
       round = m$round %||% NA_integer_, name = s$tool %||% NA_character_,
-      arguments_hash = m$arguments_hash %||% NA_character_,
-      result_hash = m$result_hash %||% NA_character_,
-      arguments = m$arguments %||% NA_character_,
-      result = m$result %||% s$note %||% NA_character_,
+      arguments = m[["arguments"]] %||% NA_character_,
+      result = m[["result"]] %||% s$note %||% NA_character_,
       status = s$status %||% NA_character_,
       duration_s = s$duration_s %||% NA_real_,
       ts = s$started_at %||% as.POSIXct(NA))
@@ -276,16 +254,15 @@ as_tibble.agent_run <- function(x, ..., level = c("utterance","event","call","to
   if (!length(rows)) {
     return(tibble::tibble(
       run_id = character(0), span_id = character(0), agent_id = character(0),
-      round = integer(0), name = character(0), arguments_hash = character(0),
-      result_hash = character(0), arguments = character(0), result = character(0),
+      round = integer(0), name = character(0),
+      arguments = character(0), result = character(0),
       status = character(0), duration_s = numeric(0), ts = as.POSIXct(character(0))))
   }
   do.call(rbind, rows)
 }
 
-# state level: each participating agent's memory transcript at run end. A run
-# that closed carries that memory in its snapshot, so reusing an agent later
-# cannot change it; a live view of a bare Agent reads the agent's memory now.
+# A completed run uses its saved memory snapshot. A bare Agent uses its
+# current memory.
 .run_state <- function(x) {
   st <- x$snapshot$state
   if (is.data.frame(st)) {
@@ -299,7 +276,7 @@ as_tibble.agent_run <- function(x, ..., level = c("utterance","event","call","to
 .state_of_agents <- function(agents, run_id) {
   rows <- list()
   for (a in agents) {
-    tr <- tryCatch(a$transcript(), error = function(e) NULL)
+    tr <- a$transcript()
     if (is.null(tr) || !nrow(tr)) next
     for (i in seq_len(nrow(tr))) {
       rows[[length(rows) + 1L]] <- tibble::tibble(
@@ -343,12 +320,8 @@ as_tibble.agent_run <- function(x, ..., level = c("utterance","event","call","to
     call_id = NA_character_, ts = as.POSIXct(NA))
 }
 
-# Build utterance rows from a conversation/preset transcript tibble (which has
-# turn/speaker/text plus maybe phase/round/question_id). Speaker turns are
-# "user" unless they are an agent participant, but for a shared transcript we
-# label by structural role: every recorded turn is content authored by a named
-# speaker, so role = "assistant" for participants and "user"/"system" otherwise
-# is not meaningful here; we record role = "speaker".
+# Shared transcripts label each turn as "speaker" because message roles
+# depend on whose turn the model is taking.
 #' @keywords internal
 #' @noRd
 .utterances_from_dialogue <- function(transcript, rid) {
@@ -378,7 +351,6 @@ print.agent_run <- function(x, ...) {
   if (nrow(x$participants)) {
     cat("  agents: ", paste(x$participants$name, collapse = ", "), "\n", sep = "")
   }
-  if (!is.na(x$claim_type)) cat("  claim type: ", x$claim_type, "\n", sep = "")
   cat("  levels: as_tibble(run, 'utterance'|'event'|'call'|'tool'|'state')\n")
   invisible(x)
 }

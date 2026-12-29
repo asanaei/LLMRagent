@@ -4,58 +4,55 @@
 \alias{as_agent_run}
 \alias{agent_run}
 \alias{as_tibble.agent_run}
-\title{Convert an LLMRagent result to a unified run object}
+\title{Collect the records of a study}
 \usage{
 as_agent_run(x, ...)
 
 \method{as_tibble}{agent_run}(x, ..., level = c("utterance", "event", "call", "tool", "state"))
 }
 \arguments{
-\item{x}{An \link{Agent}; a conversation, debate, focus group, interview, or
-deliberation; an \code{agent_pipeline_run}; an \code{agent_fanout_result}; an
-\code{agent_experiment}; or an \code{agent_run}.}
+\item{x}{An \link{Agent}, an \code{agent_run} or the result of a conversation,
+preset, pipeline, experiment or \code{\link[=agent_fanout_synthesis]{agent_fanout_synthesis()}}.}
 
-\item{...}{Unused. \code{tibble::as_tibble()} also accepts the level name as
-its second, unnamed argument.}
+\item{...}{Unused by \code{as_agent_run()}. \code{tibble::as_tibble()} also
+accepts the level name as its second unnamed argument.}
 
-\item{level}{The grain to return: \code{"utterance"} (analysis grain),
-\code{"event"} (every span), \code{"call"} (stored \code{\link[LLMR:llm_response_record]{LLMR::llm_response_record()}}
-rows), \code{"tool"} (tool invocations with arg/result hashes; a call that
-was not run because its arguments did not parse or its reply was cut off
-has status \code{"refused"}), or
-\code{"state"} (each participating agent's memory at run end).}
+\item{level}{Choose \code{"utterance"} for the transcript, \code{"event"} for
+recorded events or \code{"call"} for model rounds. \code{"state"} gives the
+available chat memory. \code{"tool"} shows tool arguments and results
+as text. The status is \code{"refused"} when \code{\link[=agent]{agent()}} skips a
+call because of its arguments or a truncated reply. A human rejection
+has status \code{"denied"}.}
 }
 \value{
-An object of class \code{agent_run}; \code{tibble::as_tibble()} returns the
-requested level as a tibble.
+An \code{agent_run}. \code{tibble::as_tibble()} returns one table from it.
 }
 \description{
-\code{as_agent_run()} turns any high-level result into an \code{agent_run}: a single
-object that exposes a run at five levels through one tidy accessor,
-\code{tibble::as_tibble(run, level = c("utterance","event","call","tool","state"))},
-and that backs \code{\link[=agent_manifest]{agent_manifest()}}, \code{\link[=archive_agent_study]{archive_agent_study()}},
-\code{\link[=diagnostics]{diagnostics()}}, and \code{\link[=report]{report()}}.
+Use \code{tibble::as_tibble(run, level = "call")} to get the call table.
+\code{\link[=diagnostics]{diagnostics()}} and \code{\link[=report]{report()}} summarize this table. Use \code{\link[=saveRDS]{saveRDS()}}
+to save the run. The \code{llmr_log} field gives the active log path, if any.
 }
 \details{
-Provenance is captured during every model call, so
-converting costs nothing during the run; the views are built on demand. For a
-bare \link{Agent}, the result is a live view of the agent's session so far. A
-completed conversation, preset, or pipeline records its agents' tools,
-generation parameters, and memory as they were when it closed, so reusing or
-changing those agents later does not change its manifest or state view.
-Workflow runs are not converted; they keep their own checkpoint and replay
-record (see \code{\link[=run_workflow]{run_workflow()}}).
+Pass the \link{Agent} itself to collect its events and chat transcript so far.
+The state table shows the messages that \verb{$transcript()} returns.
+Repeated conversions keep the same run ID. A conversation, preset or pipeline
+keeps a copy of the available memory when the run ends. Reusing the
+agents leaves this copy intact.
 
-The call level holds the stored \code{\link[LLMR:llm_response_record]{LLMR::llm_response_record()}} rows. A tool
-exchange takes several model rounds but stores one record, for its final
-response, and memory compactions and embedding operations appear only as
-events. Records written under different LLMR versions are bound by column
-name; a column absent from some records is filled with missing values of
-the type the other records use. A call event whose record could not be
-built (status \code{"unrecorded"}) makes the call level an error that names the
-event, while the other levels remain available.
+\code{prompt_templates} contains the preset wording and, under \code{personas},
+the wording for persona variants in participant order. An experiment
+keeps these lists under \code{cells} in design order. A workflow keeps its
+own record. See \code{\link[=run_workflow]{run_workflow()}}.
+
+The call level holds one \code{\link[LLMR:llm_response_record]{LLMR::llm_response_record()}} row per model
+round, including failed calls. Use \code{response_id} to match a call to
+its log entry when the provider supplies an ID.
+Calls to summarize or search \link{memory} appear only as events.
+The function combines records by column name and
+fills absent columns with missing values of the appropriate type. If a
+call has no readable record, requesting the call level raises an error
+that names the event. The other levels remain available.
 }
 \seealso{
-\code{\link[=agent_manifest]{agent_manifest()}}, \code{\link[=archive_agent_study]{archive_agent_study()}}, \code{\link[=diagnostics]{diagnostics()}},
-\code{\link[=report]{report()}}
+\code{\link[=diagnostics]{diagnostics()}}, \code{\link[=report]{report()}}, \code{\link[LLMR:llm_log_read]{LLMR::llm_log_read()}}
 }

@@ -15,23 +15,22 @@ save_agent(x, path)
 \code{path}, invisibly.
 }
 \description{
-Writes the agent's name, persona, config, memory contents, budget,
-guardrails, trace, and accounting to an RDS file. Tools are functions and
-are not serialized; re-attach them at load time via
-\code{load_agent(tools = ...)}. Guardrails are serialized (their check functions
-travel through RDS) and restored automatically. The accounting includes the
-count of calls whose usage was not reported (\code{n_unknown_usage}), so a
-reloaded agent's \code{\link[=budget]{budget()}} warnings stay accurate.
+The RDS file holds the agent's persona, configuration, memory, budget
+counters, trace and any guardrail functions. Reattach tools with
+\code{load_agent(tools = ...)}. Use a trusted file because it can contain R
+functions.
 }
 \details{
-A config carrying a literal API key (one passed as a string rather than
-the usual environment-variable reference) is refused: saving it would
-write the key to disk. Rebuild the config from an environment variable.
+\code{save_agent()} rejects literal API keys in the model configurations of
+the agent, its memory and any specialists from \code{\link[=agent_as_tool]{agent_as_tool()}}.
+It also checks configurations that saved functions capture in their
+local environments. It cannot detect keys stored as ordinary text.
+Use \code{\link[LLMR:llm_api_key_env]{LLMR::llm_api_key_env()}} to refer to an environment variable.
 }
 \examples{
 cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 a <- agent("Ada", cfg, persona = "Terse.", quiet = TRUE)
-a$memory$add("user", "Remember this: the project deadline is March 3.")
+a$memory$add("user", "The project deadline is March 3.")
 path <- tempfile(fileext = ".rds")
 save_agent(a, path)
 
@@ -40,7 +39,7 @@ ada$transcript()   # the memory came along
 unlink(path)
 
 \dontrun{
-# a later session, any machine with GROQ_API_KEY set:
+# Set GROQ_API_KEY before asking the agent.
 ada$chat("When is the deadline?")
 }
 }

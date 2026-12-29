@@ -1,36 +1,28 @@
-# robustness.R ----------------------------------------------------------------
-# A robustness battery: run a procedure across perturbations of prompt wording,
-# persona, option order, model, and temperature, and summarize how stable the
-# result is by axis. Robustness is treated as a standard validity diagnostic,
-# not an afterthought. The battery does not reimplement an engine: it builds the
-# perturbed design and dispatches to agent_experiment() (whole-procedure cells)
-# while reusing LLMR's reliability statistics. The researcher writes the
-# procedure once; the axes are applied to the inputs through a single `perturb`
-# argument, so no per-perturbation hand-coding is needed.
+# Each combination of axis levels is an experiment condition. The
+# procedure receives those levels through its `perturb` argument.
 
 # ---- axis constructors ------------------------------------------------------
 
-#' Robustness perturbation axes
+#' Choose settings for a sensitivity check
 #'
-#' Helpers that declare a perturbation axis for [agent_robustness()]. Each
-#' returns a small spec the battery expands into design cells and applies to the
-#' inputs through the `perturb` argument of your `run_fn`. Bare vectors work too
-#' (`vary = list(model = c("a","b"))`).
+#' These helpers describe what to vary in [agent_robustness()]. Each cell
+#' represents one replication of one design row at one combination of
+#' settings. Pass the settings in a named list, for example
+#' `vary = list(temperature = vary_temperature(0.2, 0.9))`.
+#' You can also use `vary = list(temperature = c(0.2, 0.9))`.
 #'
-#' @param ... For `vary_models`/`vary_temperature`, the levels (model names or
-#'   temperatures). For `vary_prompt`, either named template strings or
-#'   `paraphrase = n` with `config =` to generate `n` paraphrases. For
+#' @param ... Model names for `vary_models` or temperatures for
+#'   `vary_temperature`. For `vary_prompt`, either named template strings or
+#'   `prompt` with `paraphrase = n` and `config` to request `n` paraphrases. For
 #'   `vary_persona`, persona variants (strings or a `persona_set`). For
 #'   `vary_option_order`, the orders (`"as_is"`, `"reverse"`, `"random"`).
-#' @param paraphrase For `vary_prompt`: number of paraphrases to generate.
-#' @param config For `vary_prompt(paraphrase=)`: a generative config used once
-#'   to draft the paraphrases (hashed into the manifest).
-#' @param seed For `vary_option_order`: a seed for the `"random"` order, or
-#'   `NULL` (the default) to draw each permutation from the session's random
-#'   number stream, so that `set.seed()` before the battery makes the orders
-#'   reproducible. A supplied seed makes the order reproducible on its own:
-#'   every cell at the `"random"` level sees the same permutation, and the
-#'   session's random number state is restored afterwards.
+#' @param paraphrase Number of paraphrases to request.
+#' @param config A model configuration for generating paraphrases.
+#'   [agent_robustness()] requests them once before running the cells.
+#' @param seed Optional seed for `"random"` option order. A supplied
+#'   seed gives each cell the same permutation for the same options
+#'   and leaves R's random stream unchanged. With `NULL`, each call
+#'   draws a permutation from the current stream.
 #' @return An `agent_axis` object.
 #' @name robustness-axes
 #' @seealso [agent_robustness()]
@@ -45,10 +37,8 @@ vary_models <- function(...) .axis("model", c(...))
 vary_temperature <- function(...) .axis("temperature", c(...))
 
 #' @rdname robustness-axes
-#' @param prompt For `vary_prompt(paraphrase=)`: the actual prompt text to
-#'   paraphrase. The paraphrase set is generated once at build time and is the
-#'   axis's levels (including the original as the baseline), so `run_fn`'s
-#'   `perturb$prompt(x)` returns the cell's paraphrase, not a placeholder.
+#' @param prompt Text to paraphrase. The original wording is the first
+#'   level. Use `perturb$prompt(x)` in `run_fn` to select the wording.
 #' @export
 vary_prompt <- function(..., prompt = NULL, paraphrase = NULL, config = NULL) {
   if (!is.null(paraphrase)) {
@@ -117,57 +107,75 @@ vary_option_order <- function(..., seed = NULL) {
 
 # ---- the battery ------------------------------------------------------------
 
-#' Run a robustness battery
+#' Check how much a result changes across settings
 #'
-#' Runs a procedure across the cross-product of perturbation axes and reports,
-#' by axis, how much the result moves. The procedure is your `run_fn`; the
-#' perturbations reach it through an optional third argument, `perturb`, so you
-#' write the procedure once and the battery varies its inputs.
+#' [agent_robustness()] runs every combination of the values in `vary`
+#' for each row of `design`. Each replication makes one cell in the
+#' results. The function compares outcomes across levels of each setting.
 #'
-#' `run_fn` may be `function(cond, rep)` (the existing [agent_experiment()]
-#' contract) or `function(cond, rep, perturb)`. `perturb` is a list with
-#' `config` (the base config with this cell's `model`/`temperature` applied),
-#' `persona(x)` (apply this cell's persona variant to a base persona), `prompt(x)`
-#' (apply this cell's prompt variant), and `reorder(options)` (apply this cell's
-#' option permutation). A two-argument `run_fn` still runs; then only the
-#' `model`/`temperature` axes affect the run.
+#' A two-argument `run_fn(cond, rep)` must apply the values in `cond`
+#' itself. If you supply a base configuration, `perturb$config` gives the cell's
+#' model and temperature. The third argument, `perturb`, also supplies
+#' functions to change the text and option order. Call `perturb$persona(x)`
+#' for the persona, `perturb$prompt(x)` for the question or
+#' `perturb$reorder(options)` for the choices.
 #'
-#' @param run_fn The procedure, `function(cond, rep[, perturb])`, returning a
-#'   result whose stability is assessed via `measure`.
-#' @param design Optional baseline conditions (a data frame); one empty
-#'   condition if `NULL`.
-#' @param reps Replications per cell.
-#' @param vary A named list of axes: bare level vectors or axis specs from
-#'   [vary_models()] and related helpers.
-#' @param measure A function `result -> scalar` (or a field name) producing the
-#'   quantity whose stability is assessed. If `NULL`, the result is used when it
-#'   is already scalar.
-#' @param baseline Which level of each axis is the reference (`"first"`).
-#' @param config A base config (used to build `perturb$config`).
+#' @param run_fn A function `function(cond, rep[, perturb])` that returns a
+#'   result to assess with `measure`.
+#' @param design A data frame of baseline conditions. The default uses
+#'   one empty condition.
+#' @param reps Number of replications for each design row and combination
+#'   of settings.
+#' @param vary A named list of vectors or settings from [vary_models()]
+#'   and related helpers. Use the names `model`, `temperature`, `prompt`,
+#'   `persona` or `option_order` for the corresponding changes.
+#' @param measure A function `result -> scalar` that produces the quantity
+#'   to assess, or a field name. If `NULL`, the result is used when it is
+#'   already scalar.
+#' @param baseline The default `"first"` uses the first level of each
+#'   setting. Any other value serves as the reference for every setting.
+#' @param config The base model configuration for `perturb$config`.
 #' @param parallel Passed to [agent_experiment()].
 #' @param quiet Passed to [agent_experiment()].
-#' @param ... Passed to [agent_experiment()].
-#' @return An object of class `agent_robustness`: a list with `cells` (the full
-#'   perturbed design with `measure_value` and `measure_error`), `by_axis` (one
-#'   row per axis-level with `instability`, `dispersion`, `agreement_alpha`,
+#' @param ... Reserved. Leave empty.
+#' @return An `agent_robustness` list with `cells` (the full design with
+#'   changes, `measure_value` and `measure_error`), `by_axis` (one row per
+#'   level of each setting with `instability`, `dispersion`, `agreement_alpha`,
 #'   `failure_rate`, `flips_vs_baseline`, `delta_mean`), and `overall` (a
-#'   `fragile` flag). A cell counts as failed when its run raised an error or
-#'   when `measure` raised an error or returned anything other than one non-`NA`
-#'   value; failed cells are counted in `failure_rate` and excluded from the
-#'   other statistics. Agreement pairs replicate r at one level with replicate r
-#'   at another, so every replicate is used. When no cell could be measured,
-#'   `dispersion`, `max_instability`, and `fragile` are `NA`.
-#' @seealso [agent_experiment()], [LLMR::llm_replicate()], [LLMR::llm_agreement()]
+#'   `fragile` flag). A cell fails if its run or `measure` raises an error, or
+#'   if `measure` returns anything other than one non-`NA` value. Failed cells
+#'   count toward `failure_rate`. Only measured cells enter the comparisons.
+#'   Agreement pairs replicate r at one level with replicate r at another
+#'   within the same condition. When no cell can be measured, `dispersion`,
+#'   `max_instability`, and `fragile` are `NA`.
+#'   The function uses numeric summaries only when every measured value
+#'   converts to a number. Otherwise it treats the values as categories.
+#'   The function checks whether LLMR recorded a dropped setting in calls
+#'   made with `perturb$config`. Without a base configuration, it checks
+#'   an `llmr_response` returned by `run_fn`. A recorded omission of a
+#'   varied value sets `axis_status` to `"not applied"` for that setting.
+#'   The function warns and leaves its comparisons missing. A missing
+#'   status means it found no recorded omission. The `axes` list gives
+#'   the levels.
+#'   Instability is the share of measured values that differ from the most
+#'   common value at the baseline. The result is `fragile` when the largest
+#'   share exceeds 0.1.
+#' @seealso [agent_experiment()], [LLMR::llm_replicate()],
+#'   [LLMR::llm_agreement()]
 #' @examples
 #' \dontrun{
+#' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 #' batt <- agent_robustness(
 #'   run_fn = function(cond, rep, perturb) {
-#'     a <- agent("S", perturb$config, persona = perturb$persona("A cautious voter."))
-#'     a$reply(perturb$prompt("Do you support the policy? yes/no."))
+#'     a <- agent("Voter", perturb$config, persona = "A regular bus rider.")
+#'     a$reply("Should the city lower bus fares? Answer yes or no.")
 #'   },
-#'   vary = list(temperature = c(0, 1), model = c("openai/gpt-oss-20b")),
+#'   vary = list(temperature = c(0.2, 0.9)),
+#'   config = cfg,
+#'   reps = 3,
 #'   measure = function(r) tolower(trimws(r))
 #' )
+#'
 #' batt$by_axis
 #' }
 #' @export
@@ -180,12 +188,9 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
   axes <- stats::setNames(
     lapply(names(vary), function(nm) .as_axis(nm, vary[[nm]])), names(vary))
 
-  # Resolve paraphrase axes once (a single generative call), so the paraphrase
-  # set is fixed and reproducible (and would be hashed into a run manifest).
+  # Generate each paraphrase set once so cells on that axis share the same wording.
   axes <- lapply(axes, function(ax) {
     if (identical(ax$axis, "prompt") && identical(ax$mode, "paraphrase")) {
-      # Paraphrase the ACTUAL prompt, and keep the original as the baseline
-      # level, so perturb$prompt() returns a real paraphrase of the real prompt.
       paras <- .generate_paraphrases(ax$prompt, ax$n, ax$config)
       if (!length(paras)) {
         stop("Paraphrase generation returned no usable paraphrases, so the ",
@@ -205,31 +210,57 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
     ax
   })
 
-  # Build the perturbation grid: one column per axis of its level labels.
   grid <- expand.grid(lapply(axes, .axis_levels), stringsAsFactors = FALSE,
                       KEEP.OUT.ATTRS = FALSE)
   names(grid) <- names(axes)
 
-  # Cross the baseline design (if any) with the perturbation grid.
   base_design <- if (is.null(design)) data.frame(.unit = 1L) else design
   full <- merge(base_design, grid, by = character(0))  # cross join
 
-  # Wrap run_fn so each cell receives a ready `perturb` built from its axis levels.
   wrapped <- function(cond, rep) {
     pert <- .build_perturb(cond, axes, config)
-    if (length(formals(run_fn)) >= 3L) run_fn(cond, rep, pert)
-    else run_fn(cond, rep)
+    omitted <- character()
+    check <- function(changes) {
+      if (!NROW(changes)) return()
+      last <- !duplicated(changes$param, fromLast = TRUE)
+      dropped <- changes$param[last & changes$action == "dropped" &
+                               is.na(changes[["sent"]] %||% NA_character_)]
+      for (key in intersect(names(axes), dropped)) {
+        value <- changes[["declared"]][last & changes$param == key]
+        setting <- pert$config$model_params[[key]] %||% cond[[key]]
+        if (identical(as.character(setting), value))
+          omitted <<- union(omitted, key)
+      }
+    }
+    # Track this cell even when the procedure returns only the reply text.
+    if (!is.null(pert$config)) attr(pert$config, "on_adjustments") <- check
+    value <- if (length(formals(run_fn)) >= 3L) run_fn(cond, rep, pert) else run_fn(cond, rep)
+    if (is.null(pert$config) && inherits(value, "llmr_response")) {
+      check(value$adjustments)
+      for (round in value$tool_loop$records) check(round$adjustments)
+    }
+    list(value = value, omitted = omitted)
   }
 
   exp <- agent_experiment(full, wrapped, reps = reps, parallel = parallel,
                           quiet = quiet, ...)
+  omitted <- unique(unlist(lapply(exp$result, `[[`, "omitted"), use.names = FALSE))
+  exp$result <- lapply(exp$result, `[[`, "value")
+  status <- stats::setNames(rep(NA_character_, length(axes)), names(axes))
+  if (length(omitted)) {
+    status[omitted] <- "not applied"
+    warning("A request omitted a varied setting. Axes not applied: ",
+            paste(omitted, collapse = ", "), ".", call. = FALSE)
+  }
 
   # Reduce each cell's result to a scalar measure. A cell whose run succeeded
   # but whose measure failed, or gave something other than one value, is a
   # failed measurement: it is recorded in `measure_error` and counted as a
   # failure, not dropped.
-  measured <- lapply(exp$result, function(res) {
-    if (is.null(res)) return(list(value = NA_character_, error = NA_character_))
+  measured <- lapply(seq_len(nrow(exp)), function(i) {
+    if (!is.na(exp$error[i])) return(list(value = NA_character_, error = NA_character_))
+    res <- exp$result[[i]]
+    if (is.null(res)) return(list(value = NA_character_, error = "the run returned NULL"))
     val <- tryCatch(
       if (is.function(measure)) measure(res)
       else if (is.character(measure)) res[[measure]]
@@ -258,11 +289,11 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
   }
 
   axis_names <- names(axes)
-  by_axis <- .robustness_by_axis(exp, axis_names, baseline)
+  by_axis <- .robustness_by_axis(exp, axis_names, baseline, omitted)
   overall <- .robustness_overall(exp, by_axis)
 
   structure(list(cells = tibble::as_tibble(exp), by_axis = by_axis,
-                 overall = overall, axes = lapply(axes, .axis_levels)),
+                 overall = overall, axes = lapply(axes, .axis_levels), axis_status = status),
             class = "agent_robustness")
 }
 
@@ -293,7 +324,6 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
       if (!is.na(i)) return(ax$set$persona[[i]])
       return(x)
     }
-    # a level string: append it to the base persona, non-essentializing
     if (nzchar(lvl)) paste0(x, "\n\n", lvl) else x
   }
   reorder_fn <- function(options) {
@@ -302,9 +332,8 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
     lvl <- as.character(cond$option_order)
     switch(lvl,
       reverse = rev(options),
-      # Without a seed the permutation comes from the caller's RNG stream. With
-      # one, snapshot and restore .Random.seed around the local set.seed, so a
-      # reproducible permutation does not clobber the caller's stream.
+      # A supplied seed gives each cell the same permutation without
+      # advancing the session's random stream.
       random  = if (is.null(ax$seed)) sample(options)
                 else .with_local_seed(ax$seed, function() sample(options)),
       options)
@@ -315,12 +344,12 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
 # One row per (axis, level): instability and dispersion of the measure.
 #' @keywords internal
 #' @noRd
-.robustness_by_axis <- function(exp, axis_names, baseline) {
+.robustness_by_axis <- function(exp, axis_names, baseline, omitted = character()) {
   rows <- list()
   # A cell counts as measured only when its run and its measure both succeeded.
   ok <- is.na(exp$error) & is.na(exp$measure_error %||% rep(NA_character_, nrow(exp)))
   mv <- exp$measure_value
-  is_num <- suppressWarnings(!all(is.na(as.numeric(mv[ok & !is.na(mv)]))))
+  is_num <- any(ok) && !anyNA(suppressWarnings(as.numeric(mv[ok])))
   for (ax in axis_names) {
     levs <- unique(exp[[ax]])
     base_lev <- if (identical(baseline, "first")) levs[1] else baseline
@@ -328,15 +357,16 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
     base_mode <- .mode_value(base_vals)
     for (lv in levs) {
       sel <- exp[[ax]] == lv
-      vals <- mv[sel & ok]
+      vals <- if (ax %in% omitted) character() else mv[sel & ok]
       n <- sum(sel)
       n_fail <- sum(sel & !ok)
-      disp <- if (is_num) stats::sd(suppressWarnings(as.numeric(vals)), na.rm = TRUE)
+      disp <- if (is_num) stats::sd(as.numeric(vals))
               else .norm_entropy(vals)
-      flips <- sum(vals != base_mode & !is.na(vals))
-      instab <- if (length(vals)) mean(vals != base_mode, na.rm = TRUE) else NA_real_
-      delta <- if (is_num) mean(suppressWarnings(as.numeric(vals)), na.rm = TRUE) -
-                 mean(suppressWarnings(as.numeric(base_vals)), na.rm = TRUE) else NA_real_
+      comparable <- length(vals) > 0L && !is.na(base_mode)
+      flips <- if (comparable) sum(vals != base_mode) else NA_integer_
+      instab <- if (comparable) flips / length(vals) else NA_real_
+      delta <- if (is_num && length(vals) && length(base_vals))
+        mean(as.numeric(vals)) - mean(as.numeric(base_vals)) else NA_real_
       rows[[length(rows) + 1L]] <- tibble::tibble(
         axis = ax, level = as.character(lv), n = n, n_failed = n_fail,
         failure_rate = if (n) n_fail / n else NA_real_,
@@ -347,7 +377,8 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
     # axis-level agreement across its levels: lay each level's per-unit measure
     # into a column and compute Krippendorff's alpha across columns (interval
     # for a numeric measure, nominal otherwise).
-    rows <- .fill_axis_alpha(rows, exp, ax, ok, mv, is_num = is_num)
+    if (!ax %in% omitted)
+      rows <- .fill_axis_alpha(rows, exp, ax, ok, mv, is_num = is_num)
   }
   do.call(rbind, rows)
 }
@@ -362,16 +393,11 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
     other <- setdiff(names(exp), c(ax, "result", "error", "duration", "rep",
                                    "measure_value", "measure_error", ".unit"))
     df <- exp[ok, , drop = FALSE]
-    # A numeric measure gets an interval Krippendorff alpha (LLMR >= 0.8.9);
-    # a categorical one stays nominal. Numeric values are kept as numbers so
-    # interval distances are meaningful.
-    df$.m <- if (isTRUE(is_num)) suppressWarnings(as.numeric(mv[ok])) else mv[ok]
+    # Keep numeric values as numbers so interval alpha uses their distances.
+    df$.m <- if (is_num) as.numeric(mv[ok]) else mv[ok]
     if (!length(other)) {
-      # No pairing key beyond this axis (e.g. a single-axis design): the
-      # within-axis-level replicate index is the unit, so each (unit, level)
-      # cell is unique and reshape() does not warn.
-      df$.unit_key <- as.character(stats::ave(seq_len(nrow(df)), df[[ax]],
-                                              FUN = seq_along))
+      # A missing replicate must not shift the pairs that follow it.
+      df$.unit_key <- as.character(df$rep)
     } else {
       # The unit is the combination of the other design columns and the
       # replication, so replicate r at one level pairs with replicate r at
@@ -379,17 +405,12 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
       df$.unit_key <- paste(apply(df[, other, drop = FALSE], 1L, paste, collapse = "|"),
                             df$rep, sep = "#rep")
     }
-    # Pivot to one column per axis level, one row per unit, by hand: stats::reshape
-    # mangles a timevar whose values look numeric (e.g. "0"/"1" collapse into a
-    # single malformed column). Units are unique per level unless the design
-    # itself repeats a row; then the first measure per (unit, level) is used.
+    # Use one column per level because stats::reshape can collapse numeric
+    # level labels. Repeated design rows use the first measure per unit and level.
     df <- df[!duplicated(df[, c(".unit_key", ax)]), c(".unit_key", ax, ".m"), drop = FALSE]
     levs <- unique(as.character(df[[ax]]))
     units <- unique(df$.unit_key)
-    # A single level (or no units) gives no cross-level agreement to compute.
-    # NB: do NOT return() here -- this runs inside tryCatch() and a return would
-    # escape the whole .fill_axis_alpha() function (returning a scalar instead of
-    # the rows list). Yield NA_real_ as the tryCatch value instead.
+    # Alpha needs units observed at more than one level.
     if (length(levs) < 2L || !length(units)) {
       NA_real_
     } else {
@@ -445,7 +466,7 @@ agent_robustness <- function(run_fn, design = NULL, reps = 1L, vary = list(),
     else if (exists(".Random.seed", envir = globalenv(), inherits = FALSE))
       rm(".Random.seed", envir = globalenv())
   }, add = TRUE)
-  set.seed(seed)
+  if (!is.null(seed)) set.seed(seed)
   f()
 }
 
@@ -503,6 +524,8 @@ print.agent_robustness <- function(x, ...) {
               o$worst_axis %||% "-", o$max_instability %||% NA_real_,
               100 * (o$failure_rate %||% NA_real_)))
   cat("  per-axis detail in $by_axis\n")
+  omitted <- names(x$axis_status)[x$axis_status %in% "not applied"]
+  if (length(omitted)) cat("  not applied: ", paste(omitted, collapse = ", "), "\n", sep = "")
   invisible(x)
 }
 

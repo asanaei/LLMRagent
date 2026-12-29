@@ -1,0 +1,45 @@
+test_that("A consultation charges the specialist and leaves its memory empty", {
+  local_replies("Four")
+  specialist <- test_agent("Analyst", budget = budget(max_calls = 1))
+  consult <- agent_as_tool(specialist)
+  expect_equal(consult$fn(question = "Two plus two?"), "Four")
+  expect_equal(specialist$usage()$calls, 1)
+  expect_equal(nrow(specialist$transcript()), 0)
+})
+
+test_that("A pipeline passes each reply to the next agent even as a workflow", {
+  sent <- local_replies("Draft", "Final", "Draft", "Final")
+  team <- list(test_agent("Writer"), test_agent("Editor"))
+  pipeline <- agent_pipeline(team, "Topic", quiet = TRUE)
+  expect_equal(pipeline$steps$input, c("Topic", "Draft"))
+  expect_equal(pipeline$output, "Final")
+  flow <- run_workflow(workflow_from_pipeline(team), input = "Topic", quiet = TRUE)
+  expect_equal(flow$state$stage_2, pipeline$output)
+  expect_equal(sent$messages[[4]][["user"]], "Draft")
+})
+
+test_that("A failed worker stays in the results and contributes nothing to the answer", {
+  sent <- local_replies(approaches, "First draft", '{"sound":false,"flaws":["Cost"]}',
+                        "Revised answer")
+  local_mocked_bindings(call_llm_par = worker_results, .package = "LLMR")
+  cfg <- test_config()
+  out <- agent_fanout_synthesis("Compare routes", cfg, cfg, n_approaches = 2, quiet = TRUE)
+  expect_equal(out$workers$approach, c("Time", "Cost"))
+  expect_match(sent$messages[[2]][["user"]], "Useful draft")
+  expect_false(grepl("Discarded draft", sent$messages[[2]][["user"]]))
+  expect_true(out$revised)
+  expect_equal(out$answer, "Revised answer")
+  expect_equal(diagnostics(as_agent_run(out))$n_failed, 1)
+})
+
+test_that("An unreadable verdict leaves the draft's soundness unknown", {
+  local_replies(approaches, "Draft", "{}")
+  local_mocked_bindings(call_llm_par = worker_results, .package = "LLMR")
+  cfg <- test_config()
+  expect_error(agent_fanout_synthesis("Routes", cfg, cfg, n_approaches = 1, quiet = TRUE))
+  expect_warning(out <- agent_fanout_synthesis("Routes", cfg, cfg, n_approaches = 2, quiet = TRUE))
+  expect_equal(out$verification$status, "unparsed")
+  expect_true(is.na(out$verification$sound))
+  expect_equal(out$answer, "Draft")
+  expect_false(out$revised)
+})

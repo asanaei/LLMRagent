@@ -10,20 +10,26 @@ agent_experiment(design, run_fn, reps = 1L, parallel = FALSE, quiet = FALSE)
 \method{print}{agent_experiment}(x, ...)
 }
 \arguments{
-\item{design}{A data frame; each row is a condition, each column a factor
-of the design (personas, prompts, treatments, model names, ...). Columns
-named \code{rep}, \code{result}, \code{error}, or \code{duration} are refused, because the
-result adds columns with those names.}
+\item{design}{A data frame with one row per condition. It cannot have
+columns named \code{rep}, \code{result}, \code{error} or \code{duration} because the
+function adds columns with those names.}
 
-\item{run_fn}{\verb{function(cond, rep)} where \code{cond} is one row of \code{design} as
-a named list. Whatever it returns is stored in the \code{result} list-column.}
+\item{run_fn}{\verb{function(cond, rep)}, where \code{cond} is one row of \code{design}
+as a named list. The return value is stored in the \code{result} list column.}
 
-\item{reps}{Replications per condition: one positive whole number (default 1).}
+\item{reps}{Number of replications per condition. Use a positive integer.}
 
-\item{parallel}{If TRUE, cells run concurrently via the \code{future} framework
-(set a plan first, e.g. \code{future::plan(future::multisession)}).}
+\item{parallel}{Set to \code{TRUE} to run cells with the future package.
+Use \code{future::plan(future::multisession)} for concurrent calls. Each cell
+gets a separate random stream, and the function restores the caller's
+stream. Set a seed before the first run and make no random draws between
+runs to repeat the streams.
+Workers write their calls to the active LLMR log. With log reuse, all
+cells run in one process with the same streams.
+Without reuse, identical requests can reach the log in a different order.
+Keep \code{FALSE} for a local model, since each worker would load its own copy.}
 
-\item{quiet}{FALSE prints one progress line per completed cell.}
+\item{quiet}{\code{FALSE} prints one progress line per completed cell.}
 
 \item{x}{An \code{agent_experiment} object.}
 
@@ -34,34 +40,20 @@ a named list. Whatever it returns is stored in the \code{result} list-column.}
 and \code{duration} columns.
 }
 \description{
-Takes a design frame (one row per condition), runs \code{run_fn} once per
-condition and replication, and returns the design with \code{rep}, \code{result}
-(list-column), \code{error}, and \code{duration} columns. A failing cell records its
-error message and does not stop the others; re-run failures by filtering
-on \code{!is.na(error)}.
+Each cell represents one replication of one condition. The function
+calls \code{run_fn} once per cell and stores each result in a list column.
+A failed cell has a \code{NULL} result and an error message. The other
+cells continue.
 }
 \details{
-\code{run_fn} receives the condition as a named list plus the replication
-number, and should build its agents \emph{inside} the function so every cell
-starts fresh:
+Build the agents inside \code{run_fn} to give each cell its own memory and
+budget. A seed in R controls random choices in your code, such as the
+order of speakers. It does not control sampling at a model provider.
 
-\if{html}{\out{<div class="sourceCode r">}}\preformatted{run_fn <- function(cond, rep) \{
-  cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.9)
-  panel <- list(
-    agent("A", cfg, persona = cond$persona_a),
-    agent("B", cfg, persona = cond$persona_b)
-  )
-  deliberate(panel, cond$proposal, quiet = TRUE)
-\}
-}\if{html}{\out{</div>}}
-
-A note on seeds: model replies are sampled server-side, so a local seed
-never affects them. Set one only when your code draws random numbers
-itself (a \code{run_fn} that randomizes stimuli, or the \code{"random"} turn policy
-inside it); under \code{parallel = TRUE} the workers then use statistically
-sound parallel streams (\code{future.seed}). Combine with
-\code{LLMR::llm_log_enable()} to keep a per-call audit file of the whole
-experiment.
+Use \code{LLMR::llm_log_enable("study.jsonl", reuse = TRUE)} before the first
+run to record replies. Enable the same log again before rerunning the
+experiment to read matching replies in order. Set \code{reuse = "only"} to
+prevent model requests. A missing reply then causes its cell to fail.
 }
 \examples{
 \dontrun{
@@ -74,7 +66,12 @@ res <- agent_experiment(design, reps = 3, run_fn = function(cond, rep) {
   cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b",
                           temperature = cond$temperature)
   a <- agent("Subject", cfg, quiet = TRUE)
-  a$reply(paste("Decide under", cond$framing, "framing: ..."))
+  offer <- if (cond$framing == "gains") {
+    "The proposal would preserve 80 of 100 jobs."
+  } else {
+    "The proposal would cost 20 of 100 jobs."
+  }
+  a$reply(paste(offer, "Would you support it? Answer yes or no."))
 })
 }
 }

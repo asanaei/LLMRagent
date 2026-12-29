@@ -2,7 +2,7 @@
 % Please edit documentation in R/fanout_synthesis.R
 \name{agent_fanout_synthesis}
 \alias{agent_fanout_synthesis}
-\title{Work a hard problem with one strong model and many cheap ones}
+\title{Combine independent drafts into one answer}
 \usage{
 agent_fanout_synthesis(
   problem,
@@ -15,64 +15,54 @@ agent_fanout_synthesis(
 )
 }
 \arguments{
-\item{problem}{The problem statement (character scalar). Be complete:
-workers see nothing but this and their assigned approach.}
+\item{problem}{A single string that each worker can use on its own.}
 
-\item{strong_config}{An \code{LLMR::llm_config()} for the strong (planner /
-synthesizer / verifier) model.}
+\item{strong_config}{An \code{\link[LLMR:llm_config]{LLMR::llm_config()}} for the coordinator.
+Choose a model that supports structured output.}
 
-\item{cheap_config}{An \code{LLMR::llm_config()} for the cheap worker model.}
+\item{cheap_config}{An \code{\link[LLMR:llm_config]{LLMR::llm_config()}} for the workers.}
 
-\item{n_approaches}{Number of independent lines of attack (default 4).}
+\item{n_approaches}{A whole number of at least two. The default is four.}
 
-\item{verify}{If TRUE (default), run the verification stage and one
-revision round when the verifier finds a substantive flaw.}
+\item{verify}{If \code{TRUE}, ask the coordinator to check its answer.
+It revises once if it reports \code{sound = FALSE} and lists any flaws.}
 
-\item{quiet}{FALSE prints stage progress.}
+\item{quiet}{Set to \code{TRUE} to hide progress messages.}
 
-\item{...}{Passed to \code{LLMR::call_llm_par()} for the worker stage
-(e.g. \code{tries}, \code{progress}).}
+\item{...}{Arguments to \code{\link[LLMR:call_llm_par]{LLMR::call_llm_par()}} for the workers, such as \code{tries}.}
 }
 \value{
-A list of class \code{agent_fanout_result}:
+An \code{agent_fanout_result} list with these fields.
 \describe{
 \item{\code{answer}}{The final answer (character).}
-\item{\code{plan}}{Tibble of approaches: \code{title}, \code{instructions}.}
-\item{\code{workers}}{Tibble: \code{approach}, \code{output}, \code{success}, plus token
-diagnostics from \code{LLMR::call_llm_par()}.}
-\item{\code{verification}}{The verifier's structured critique (or NULL).}
+\item{\code{plan}}{A tibble with \code{title} and \code{instructions} for each approach.}
+\item{\code{workers}}{Worker results with \code{approach}, \code{response_text},
+\code{success} and token counts from \code{\link[LLMR:call_llm_par]{LLMR::call_llm_par()}}.}
+\item{\code{verification}}{The verifier's critique, or \code{NULL} if verification
+was off. An unreadable verdict has \code{status = "unparsed"} and
+\code{sound = NA}. The function warns and keeps the draft.}
 \item{\code{revised}}{TRUE when the revision pass ran.}
+\item{\code{provenance}}{Run details and the coordinator's call records.}
 }
 }
 \description{
-A four-stage orchestration:
+The coordinator proposes approaches to a problem. Each worker receives
+the problem and one approach. The coordinator combines successful drafts
+and can check the answer. The function stops if the coordinator returns
+no approaches or every worker fails.
 }
 \details{
-\enumerate{
-\item \strong{Plan} (strong model, 1 call): decompose the problem into
-\code{n_approaches} genuinely different lines of attack.
-\item \strong{Work} (cheap model, \code{n_approaches} parallel calls): each line is
-pursued independently, blind to the others.
-\item \strong{Synthesize} (strong model, 1 call): weigh the drafts against one
-another, resolve contradictions, and write the answer.
-\item \strong{Verify} (strong model, 1 call, optional): attack the synthesized
-answer; if a real flaw is found, one revision pass runs.
-}
-
-The economics: two to three strong-model calls regardless of how wide the
-fan-out is, with the bulk of tokens billed at the cheap model's rate. The
-returned object keeps every intermediate product, so you can audit what
-each worker contributed and what the verifier objected to.
+The coordinator makes two calls without verification. A check adds one
+call and a revision adds another. Each approach the coordinator returns
+adds one worker call. These counts exclude retries.
 }
 \examples{
 \dontrun{
-strong <- LLMR::llm_config("deepseek", "deepseek-reasoner")
-cheap  <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.8)
+strong <- LLMR::llm_config("groq", "openai/gpt-oss-120b")
+cheap <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 out <- agent_fanout_synthesis(
-  "A city of 1M residents wants to halve traffic deaths in 5 years
-   with a budget of $40M. Propose the most cost-effective portfolio
-   of interventions, with rough numbers.",
-  strong_config = strong, cheap_config = cheap, n_approaches = 5
+  "How can a university test ways to get more course evaluations?",
+  strong_config = strong, cheap_config = cheap, n_approaches = 3
 )
 cat(out$answer)
 out$workers[, c("approach", "success")]

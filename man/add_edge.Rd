@@ -17,19 +17,16 @@ add_edge(wf, from, to, when = NULL)
 The workflow, with the edge added.
 }
 \description{
-Connects two nodes. With \code{when = NULL} the edge is unconditional; with a
-predicate \verb{when = function(state) -> logical} it is taken only when the
-predicate returns \code{TRUE} (a \code{FALSE}, an \code{NA}, or any other value leaves the
-edge untaken). After a node, the runtime takes the first outgoing edge, in
-the order the edges were added, whose predicate holds or that is
-unconditional. A back-edge forms a loop, bounded by \code{max_steps} in
-\code{\link[=run_workflow]{run_workflow()}}.
+The workflow checks outgoing edges in the order added and takes the first
+with no condition or a condition that returns \code{TRUE}. If none qualify,
+the path ends. A \code{\link[=human_gate]{human_gate()}} still pauses for approval at the end
+of a path. To repeat a step, add an edge back to it. \code{\link[=run_workflow]{run_workflow()}}
+limits the number of steps with \code{max_steps}.
 }
 \details{
-A predicate that raises an error ends the run with status \code{"failed"}; the
-error, naming the edge, is returned in the run's \code{error} field and recorded
-in its event log, and no later edge is tried. \code{\link[=resume_workflow]{resume_workflow()}} retries
-the edge selection after the predicate has been repaired.
+If a condition raises an error, the run ends with status \code{"failed"}.
+The error message names the edge. After you fix the condition,
+\code{\link[=resume_workflow]{resume_workflow()}} checks the edges again.
 }
 \seealso{
 \code{\link[=add_node]{add_node()}}, \code{\link[=run_workflow]{run_workflow()}}, \code{\link[=resume_workflow]{resume_workflow()}}

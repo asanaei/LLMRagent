@@ -2,7 +2,7 @@
 % Please edit documentation in R/persona.R
 \name{diagnostics.persona_audit}
 \alias{diagnostics.persona_audit}
-\title{Machine-readable diagnostics for a persona audit}
+\title{Summarize a persona audit in a tibble}
 \usage{
 \method{diagnostics}{persona_audit}(x, ...)
 }
@@ -16,12 +16,11 @@ A one-row tibble with \code{n_personas}, \code{n_flagged}, \code{max_hits},
 \code{mean_caricature}, and \code{n_model_failures}.
 }
 \description{
-A one-row summary of a \code{\link[=persona_audit]{persona_audit()}}: the number of personas, how many
-tripped the lexical scan, the worst single hit count, the mean model
-caricature score, and the number of personas the model layer failed to
-score. \code{mean_caricature} is \code{NaN} when no caricature score is available:
-either no model layer ran (\code{n_model_failures} is 0) or it failed for every
-persona.
+The summary counts flagged personas and gives the largest number of
+matching patterns for any brief. \code{n_model_failures} counts personas
+missing either requested model score. For an audit with personas,
+\code{mean_caricature} is \code{NaN} if no model ran or all caricature scores
+are missing.
 }
 \seealso{
 \code{\link[=persona_audit]{persona_audit()}}

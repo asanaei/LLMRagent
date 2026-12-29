@@ -7,57 +7,49 @@
 check_state_leakage(x)
 }
 \arguments{
-\item{x}{An \code{\link[=agent_experiment]{agent_experiment()}} result (the tibble with a \code{result}
-list-column), or a plain list whose elements are \link{Agent}s or \code{agent_run}
-objects (each element treated as one cell).}
+\item{x}{An \code{\link[=agent_experiment]{agent_experiment()}} result with a \code{result} list column, or
+a plain list of \link{Agent}s or \code{agent_run} objects. Each list element
+counts as one cell.}
 }
 \value{
-An object of class \code{agent_leakage_report}: a list with \code{leaks} (a
-tibble with columns \code{cell_i}, \code{cell_j}, \code{agent_id}, \code{kind}, \code{evidence}),
-\code{clean} (\code{TRUE} when every cell was examined and no leak was found,
-\code{FALSE} when a leak was found, \code{NA} when no leak was found but some cells
-could not be examined), \code{n_cells}, \code{n_examined}, and \code{unexamined} (a
-tibble with columns \code{cell} and \code{reason}).
+An \code{agent_leakage_report} list. \code{leaks} is a tibble with columns
+\code{cell_i}, \code{cell_j}, \code{agent_id}, \code{kind} and \code{evidence}. \code{clean} is \code{TRUE}
+if every cell was examined and no leak was found, \code{FALSE} if a leak was
+found, and \code{NA} if no leak was found but some cells could not be examined.
+\code{unexamined} is a tibble with columns \code{cell} and \code{reason}. The list also
+contains \code{n_cells} and \code{n_examined}.
 }
 \description{
-\code{check_state_leakage()} inspects the cells of an \code{\link[=agent_experiment]{agent_experiment()}} (or a
-plain list of convertible results) and reports whether any cell shares a live
-agent with another. A correct experiment builds its agents \emph{inside}
-\code{run_fn}, so each cell gets fresh agents with distinct ids; an agent built
-once \emph{outside} \code{run_fn} and reused leaks its memory and identity across
-cells, which silently couples conditions that should be independent.
+The function compares agent IDs and message text across cells.
+Build agents inside \code{run_fn} when cells should be independent.
 }
 \details{
-The check is read-only: every cell is converted through \code{\link[=as_agent_run]{as_agent_run()}}. A
-cell that cannot be examined (a failed cell, a result off the provenance
-path such as a number or reply text, or a result whose conversion fails) is
-not treated as evidence either way, so when any cell is unexamined and no
-leak is found, the check is inconclusive: \code{clean} is \code{NA} and a warning
-names the reasons. Two kinds of leak are reported:
-\itemize{
-\item \code{shared_agent_instance}: one \code{agent_id} participates in two different
-cells. Distinct cells with a fresh agent each cannot collide on an id, so
-a shared id is direct evidence of one reused instance.
-\item \code{memory_bleed}: a stronger signal on top of a shared id, raised when the
-later cell's agent memory already contains content hashed from the earlier
-cell, i.e. the agent literally remembers the prior condition.
-}
+\code{shared_agent_instance} means the same agent ID appears in two cells.
+\code{memory_bleed} means the cells also share message content for that
+ID. The comparison alone cannot tell when the message entered memory.
+
+The function skips cells with a \code{NULL} result or a result it cannot
+convert with \code{\link[=as_agent_run]{as_agent_run()}}. A run with no agent IDs still counts
+as examined. The function warns and returns \code{NA} for \code{clean} if it
+skips any cells and finds no shared ID.
 }
 \examples{
 \dontrun{
 design <- data.frame(framing = c("gains", "losses"))
 
-# leaks: one agent is built once and reused by every cell
+# Both cells use the same agent.
 shared <- agent("S", LLMR::llm_config("groq", "openai/gpt-oss-20b"))
 bad <- agent_experiment(design, reps = 1, run_fn = function(cond, rep) {
-  shared$chat(cond$framing); shared
+  shared$chat(cond$framing)
+  shared
 })
 check_state_leakage(bad)          # clean = FALSE
 
-# clean: a fresh agent is built inside every cell
+# Each cell gets its own agent.
 good <- agent_experiment(design, reps = 1, run_fn = function(cond, rep) {
   a <- agent("S", LLMR::llm_config("groq", "openai/gpt-oss-20b"))
-  a$chat(cond$framing); a
+  a$chat(cond$framing)
+  a
 })
 check_state_leakage(good)         # clean = TRUE
 }

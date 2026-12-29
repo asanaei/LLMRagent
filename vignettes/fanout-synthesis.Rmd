@@ -1,74 +1,69 @@
 ---
-title: "Fan-out synthesis: one strong model coordinating many cheap ones"
+title: "Compare drafts with fan-out synthesis"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{Fan-out synthesis: one strong model coordinating many cheap ones}
+  %\VignetteIndexEntry{Compare drafts with fan-out synthesis}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r, include=FALSE}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
+```{r options, include=FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+live <- identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
+```
+
+Suppose a university wants more students to complete course evaluations.
+`agent_fanout_synthesis()` asks one model for different ways to address
+the problem. Each worker gets the problem and one approach. Workers
+cannot see the other drafts. The first model combines the successful
+drafts into an answer.
+
+```{r setup}
+library(LLMRagent)
+
+strong <- LLMR::llm_config("groq", "openai/gpt-oss-120b")
+cheap <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+problem <- paste(
+  "A university wants to raise course evaluation response rates from 35%",
+  "to 70% in two semesters. Participation must stay voluntary.",
+  "Propose a change and a way to test its effect without offering payments."
 )
 ```
 
-Strong models cost the most on the task where cheap models are weakest: broad
-exploration that then has to be synthesized. Cheap models produce many
-independent drafts but combine them poorly. `agent_fanout_synthesis()` uses this
-division of labor:
+`n_approaches` defaults to four and must be at least two. The number of
+worker calls depends on how many approaches the planner returns. LLMR
+sends them through `call_llm_par()`. If every worker fails, the function
+stops.
 
-1. **Plan.** The strong model decomposes the problem into genuinely different
-   lines of attack (one call).
-2. **Work.** A cheap model pursues each line independently and in parallel,
-   blind to the others, so the drafts do not converge by imitation.
-3. **Synthesize.** The strong model weighs the drafts against one another,
-   discards what fails scrutiny, and writes the answer (one call).
-4. **Verify.** Optionally, the strong model attacks its own synthesis as a
-   independent verifier; one revision pass runs when it finds a substantive flaw
-   (one or two calls).
-
-Whatever the fan-out width, the strong model is billed for two to four calls;
-the volume goes to the cheap model. And unlike a single unsupported answer,
-every intermediate product is kept for inspection.
-
-```{r run}
-library(LLMRagent)
-
-strong <- LLMR::llm_config("deepseek", "deepseek-reasoner")
-cheap  <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.8)
-
+```{r run, eval=live}
 out <- agent_fanout_synthesis(
-  "A mid-sized university wants to raise its course-evaluation response rate
-   from 35% to 70% within two semesters, without making responses mandatory
-   and without raffles or payments. Design the most promising intervention
-   portfolio, with predicted effect sizes where evidence exists.",
-  strong_config = strong,
-  cheap_config  = cheap,
-  n_approaches  = 5
+  problem, strong_config = strong, cheap_config = cheap, n_approaches = 3
 )
-
 cat(out$answer)
 ```
 
-The audit trail:
+## Check which drafts contributed
 
-```{r inspect}
-out$plan                                  # what the planner asked for
-out$workers[, c("approach", "success")]   # who delivered
-out$verification                          # what the reviewer objected to
-out$revised                               # whether a repair pass ran
-LLMR::llm_usage(out$workers)              # tokens spent on the cheap side
+`$plan` gives each approach a title and directions. `$workers` keeps one
+row per approach, including failures. Read the drafts before interpreting
+similar recommendations as separate evidence.
+
+```{r inspect, eval=live}
+out$plan
+out$workers[, c("approach", "success", "response_text")]
+LLMR::llm_usage(out$workers)
+out$verification
+out$revised
 ```
 
-Two practical notes. First, worker drafts are independent by construction;
-if you see near-identical drafts, your approaches were paraphrases, and the
-remedy is a better problem statement, not more workers. Second, the pattern
-composes with `LLMR::llm_log_enable()`: turn it on beforehand and the whole
-orchestration, every worker included, is written to one auditable JSONL file.
+By default the same model that combined the drafts checks the answer.
+It revises once if it returns `sound = FALSE` and lists at least one flaw.
+An unreadable verdict triggers a warning and gives
+`out$verification$status = "unparsed"` and `sound = NA`. The answer stays
+as written.
 
-`agent_fanout_synthesis()` is a fixed pipeline: plan, work, synthesize, verify. When
-you want the strong model to decide for itself when and whom to consult,
-build the same arrangement directly with `agent_as_tool()`: give a strong
-supervisor several cheap specialists as tools and let it route the work.
+The coordinator makes two calls with `verify = FALSE`, three with a
+check and four with a revision, before retries. `llm_usage(out$workers)`
+covers only the workers. Use `diagnostics(as_agent_run(out))` for the
+combined counts. The `"call"` table of `as_agent_run(out)` includes
+both the coordinator and the workers.

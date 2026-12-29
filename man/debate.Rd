@@ -12,35 +12,49 @@ debate(
   judge = NULL,
   msg_mode = NULL,
   quiet = FALSE,
-  ...
+  ...,
+  prompt_templates = NULL
 )
 }
 \arguments{
-\item{pro, con}{\link{Agent}s arguing for and against.}
+\item{pro, con}{\link{Agent}s arguing for and against the motion.}
 
 \item{topic}{The motion being debated.}
 
 \item{rounds}{Number of rebuttal exchanges (default 2).}
 
-\item{judge}{Optional \link{Agent}; if supplied, returns a verdict with a
-winner, a confidence, and reasoning.}
+\item{judge}{Optional \link{Agent} that chooses a winner or a tie and
+gives its confidence and reasoning.}
 
-\item{msg_mode}{Message construction, \code{"roleflip"} (default) or \code{"flat"};
-\code{NULL} uses \code{getOption("LLMRagent.msg_mode")}. See \code{\link[=conversation]{conversation()}}.}
+\item{msg_mode}{Use \code{"roleflip"} or \code{"flat"}. By default, \code{NULL} uses
+\code{getOption("LLMRagent.msg_mode")} or \code{"roleflip"}. See \code{\link[=conversation]{conversation()}}.}
 
-\item{quiet}{Passed through; FALSE prints utterances live.}
+\item{quiet}{Set to \code{TRUE} to hide statements as they arrive.}
 
-\item{...}{Passed to the agents' underlying LLMR calls.}
+\item{...}{Arguments to the agents' LLMR calls.}
+
+\item{prompt_templates}{A named list of strings. Each replaces one entry.
+Keep any placeholders you need, such as \code{{{topic}}}. The result stores
+the complete set in \code{provenance$prompt_templates}, and \code{\link[=as_agent_run]{as_agent_run()}}
+exposes it as \code{prompt_templates}. Each entry in \code{as_agent_run(d)$spans}
+records one event in debate \code{d}. For a model call (\code{event_type = "call"}),
+\code{meta$request} holds the messages with the placeholders filled in.
+Debate entries are \code{motion} (topic), \code{side} (side), \code{statement} (phase),
+\code{rebuttal}, \code{brevity}, \code{turn_cue} (phase), \code{judge_motion} (topic),
+\code{judge_transcript} (transcript), \code{judge_decision}, and \code{dialogue_heading}
+for flat messages. For example, use
+\code{list(turn_cue = "Give the {{phase}} statement.")}.}
 }
 \value{
-An object of class \code{agent_debate}: a list with \code{transcript}
-(tibble: \code{turn}, \code{phase}, \code{speaker}, \code{text}), \code{verdict} (list or NULL),
-and \code{motion}. \code{as.data.frame()} returns the transcript.
+An \code{agent_debate} list with the motion, transcript, verdict
+and provenance. The transcript has columns \code{turn}, \code{phase}, \code{speaker}
+and \code{text}. The verdict is \code{NULL} without a judge or if parsing fails.
+\code{as.data.frame()} returns the transcript.
 }
 \description{
-Alternating statements in three phases: opening, \code{rounds} rebuttals each,
-and closing. An optional judge then delivers a structured verdict. The
-phase labels make it easy to analyze argument development over time.
+Each agent opens the debate, responds once per round and closes.
+The transcript labels each statement by phase. You can ask a third
+agent to judge the debate.
 }
 \examples{
 \dontrun{

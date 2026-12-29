@@ -13,7 +13,8 @@ interview(
   follow_up = TRUE,
   msg_mode = NULL,
   quiet = FALSE,
-  ...
+  ...,
+  prompt_templates = NULL
 )
 }
 \arguments{
@@ -21,31 +22,38 @@ interview(
 
 \item{topic}{Interview topic.}
 
-\item{questions}{Character vector; if NULL the interviewer drafts
-\code{n_questions}.}
+\item{questions}{Questions to ask. If \code{NULL}, the interviewer drafts them.}
 
 \item{n_questions}{Number of questions to draft when \code{questions} is NULL.}
 
-\item{follow_up}{If TRUE (default), each scripted question may be followed
-by one adaptive probe based on the answer.}
+\item{follow_up}{If TRUE (default), the interviewer may ask one follow-up
+to each planned question, based on the answer.}
 
-\item{msg_mode}{Message construction, \code{"roleflip"} (default) or \code{"flat"};
-\code{NULL} uses \code{getOption("LLMRagent.msg_mode")}. See \code{\link[=conversation]{conversation()}}.}
+\item{msg_mode}{Use \code{"roleflip"} or \code{"flat"}. By default, \code{NULL} uses
+\code{getOption("LLMRagent.msg_mode")} or \code{"roleflip"}. See \code{\link[=conversation]{conversation()}}.}
 
 \item{quiet}{FALSE prints the exchange live.}
 
 \item{...}{Passed to the underlying LLMR calls.}
+
+\item{prompt_templates}{A named list of replacement strings. See
+\code{\link[=debate]{debate()}} for the placeholder syntax and where the result stores them.
+Entries are \code{draft} (n_questions, topic), \code{order}, \code{topic} (topic),
+\code{answer}, \code{interviewer}, \code{probe}, \code{skip_probe}, \code{probe_question} (question),
+\code{probe_answer} (answer), and \code{dialogue_heading}. Keep \code{NONE} in
+\code{skip_probe} so the interviewer can skip a follow-up.}
 }
 \value{
-An object of class \code{agent_interview}: a list with \code{qa} (a tibble
-with \code{order}, \code{type}, \code{question}, and \code{answer}), \code{topic}, and provenance.
-\code{as.data.frame()} returns \code{qa}.
+An \code{agent_interview} list with \code{qa}, \code{topic} and \code{provenance}.
+The \code{qa} table has columns \code{order}, \code{type}, \code{question} and \code{answer}.
+\code{as.data.frame()} returns this table. An empty question vector
+gives \code{qa = NULL}.
 }
 \description{
-The interviewer works through a question list (or drafts one), asking one
-question at a time with an optional adaptive follow-up probing the
-respondent's previous answer. The returned object carries the tidy
-question/answer frame in \verb{$qa}.
+The interviewer asks each question in order and can propose one
+follow-up per answer. The function skips the follow-up if the
+interviewer replies \code{NONE} or leaves the reply blank. It ignores case
+and surrounding whitespace.
 }
 \examples{
 \dontrun{

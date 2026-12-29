@@ -1,21 +1,17 @@
-# persistence.R ----------------------------------------------------------------
-# Save and restore agents. The config stores its API key as an environment
-# reference (LLMR's secret handle), never the key itself, so a saved agent is
-# safe to share and fully functional on any machine with the variable set.
+# Saved configurations can refer to keys by environment variable name.
 
 #' Save an agent to disk
 #'
-#' Writes the agent's name, persona, config, memory contents, budget,
-#' guardrails, trace, and accounting to an RDS file. Tools are functions and
-#' are not serialized; re-attach them at load time via
-#' `load_agent(tools = ...)`. Guardrails are serialized (their check functions
-#' travel through RDS) and restored automatically. The accounting includes the
-#' count of calls whose usage was not reported (`n_unknown_usage`), so a
-#' reloaded agent's [budget()] warnings stay accurate.
+#' The RDS file holds the agent's persona, configuration, memory, budget
+#' counters, trace and any guardrail functions. Reattach tools with
+#' `load_agent(tools = ...)`. Use a trusted file because it can contain R
+#' functions.
 #'
-#' A config carrying a literal API key (one passed as a string rather than
-#' the usual environment-variable reference) is refused: saving it would
-#' write the key to disk. Rebuild the config from an environment variable.
+#' `save_agent()` rejects literal API keys in the model configurations of
+#' the agent, its memory and any specialists from [agent_as_tool()].
+#' It also checks configurations that saved functions capture in their
+#' local environments. It cannot detect keys stored as ordinary text.
+#' Use [LLMR::llm_api_key_env()] to refer to an environment variable.
 #'
 #' @param x An [Agent].
 #' @param path File path (`.rds`).
@@ -23,7 +19,7 @@
 #' @examples
 #' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 #' a <- agent("Ada", cfg, persona = "Terse.", quiet = TRUE)
-#' a$memory$add("user", "Remember this: the project deadline is March 3.")
+#' a$memory$add("user", "The project deadline is March 3.")
 #' path <- tempfile(fileext = ".rds")
 #' save_agent(a, path)
 #'
@@ -32,19 +28,13 @@
 #' unlink(path)
 #'
 #' \dontrun{
-#' # a later session, any machine with GROQ_API_KEY set:
+#' # Set GROQ_API_KEY before asking the agent.
 #' ada$chat("When is the deadline?")
 #' }
 #' @seealso [load_agent()]
 #' @export
 save_agent <- function(x, path) {
   stopifnot(inherits(x, "Agent"))
-  if (inherits(x$config$api_key, "llmr_secret_literal")) {
-    stop("This agent's config carries a literal API key; saving would write ",
-         "the key to disk. Rebuild the config from an environment variable ",
-         "(the default, or LLMR::llm_api_key_env()) and save again.",
-         call. = FALSE)
-  }
   state <- list(
     llmragent_version = as.character(utils::packageVersion("LLMRagent")),
     name = x$name,
@@ -54,30 +44,59 @@ save_agent <- function(x, path) {
     spans = x$internal_spans(),
     agent_id = x$id(),
     usage = as.list(x$usage()[1, c("calls", "tokens_sent",
-                                   "tokens_received", "tool_calls", "n_unknown_usage")]),
+                                   "tokens_received", "tokens_total", "tool_calls", "n_unknown_usage")]),
     budget = x$budget,
     guardrails = x$guardrail_set()
   )
+  # Serialized closures carry their local bindings and enclosing environments.
+  visited <- list(globalenv(), baseenv(), emptyenv())
+  check_keys <- function(value) {
+    if (inherits(value, "llmr_secret_literal")) {
+      stop("A config carries a literal API key. Use LLMR::llm_api_key_env() ",
+           "and save again.", call. = FALSE)
+    }
+    if (is.function(value)) check_keys(environment(value))
+    if (is.environment(value)) {
+      if (isNamespace(value) || startsWith(environmentName(value), "package:") ||
+          any(vapply(visited, identical, logical(1), value))) return()
+      visited[[length(visited) + 1L]] <<- value
+      check_keys(parent.env(value))
+      for (name in ls(value, all.names = TRUE)) {
+        binding <- if (bindingIsActive(name, value)) activeBindingFunction(name, value) else
+          get(name, envir = value, inherits = FALSE)
+        check_keys(binding)
+      }
+    }
+    if (is.list(value)) for (item in value) check_keys(item)
+    for (attr in attributes(value)) check_keys(attr)
+  }
+  # A delegate can refer back to its supervisor.
+  seen <- list()
+  check_agent <- function(a, data) {
+    if (any(vapply(seen, identical, logical(1), a))) return()
+    seen[[length(seen) + 1L]] <<- a
+    check_keys(data)
+    if (is.function(a$memory$.embed_config)) check_keys(a$memory$.embed_config())
+    for (delegate in .delegate_agents(a))
+      check_agent(delegate, list(delegate$config, delegate$memory$state(), delegate$guardrail_set()))
+  }
+  check_agent(x, state)
   saveRDS(state, path)
   invisible(path)
 }
 
 #' Load an agent from disk
 #'
-#' Restores an agent saved with [save_agent()]: same persona, config, memory
-#' contents, budget, guardrails, and accounting. Because the config holds an
-#' environment-variable reference rather than a key, the loaded agent works
-#' immediately wherever that variable is set. Call, token, and tool counters
-#' carry over, so a budget keeps binding across sessions; the wall-clock
-#' (`max_seconds`) budget restarts at load. A file saved before the count of
-#' calls with unreported usage was kept loads with `n_unknown_usage` set to
-#' `NA`.
+#' The agent keeps its memory and budget counters. The elapsed time
+#' limit starts again on its first call after loading. If the file
+#' lacks a count of calls with incomplete usage, `n_unknown_usage`
+#' is `NA`.
 #'
 #' @param path File path written by [save_agent()].
-#' @param tools Tools to re-attach (functions are not serialized).
+#' @param tools Tools to attach to the restored agent.
 #' @param embed_config Required only when the saved agent used
-#'   [memory_recall()]; the embedding config to rebuild it with. Without it,
-#'   the memory is restored as a plain buffer, with a warning.
+#'   [memory_recall()]. Without it, the agent uses a plain buffer
+#'   and the function warns.
 #' @return An [Agent].
 #' @examples
 #' path <- tempfile(fileext = ".rds")

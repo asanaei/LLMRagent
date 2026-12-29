@@ -16,10 +16,9 @@ An object of class \code{agent_report} (a character vector with a print
 method).
 }
 \description{
-A compact account of an \code{\link[=agent_experiment]{agent_experiment()}} result: a header with the cell
-and failure counts, then a per-condition breakdown over the design columns
-(every column that is not \code{result}, \code{error}, \code{duration}, or \code{rep}), reporting
-each condition's cell count and failures.
+The report counts cells and failures for the whole experiment and
+for each condition. It groups rows by all columns except \code{result},
+\code{error}, \code{duration} and \code{rep}.
 }
 \seealso{
 \code{\link[=diagnostics]{diagnostics()}}, \code{\link[=agent_experiment]{agent_experiment()}}

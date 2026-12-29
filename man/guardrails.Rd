@@ -13,8 +13,8 @@ guardrails(...)
 An object of class \code{agent_guardrails} (a list).
 }
 \description{
-Bundle one or more \code{\link[=guardrail]{guardrail()}} objects to attach to an \code{\link[=agent]{agent()}} via
-\code{agent(..., guardrails = guardrails(...))}.
+Use \code{agent(..., guardrails = guardrails(...))} to attach one or more
+\code{\link[=guardrail]{guardrail()}} objects to an \code{\link[=agent]{agent()}}.
 }
 \seealso{
 \code{\link[=guardrail]{guardrail()}}

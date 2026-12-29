@@ -14,52 +14,55 @@ memory_summary(threshold_chars = 12000L, keep_last = 10L, config = NULL)
 memory_recall(embed_config, keep_recent = 6L, k = 4L)
 }
 \arguments{
-\item{keep, keep_last, keep_recent, k, threshold_chars}{Policy sizes; see above.}
+\item{keep}{Number of recent messages to supply. The minimum is two and
+the default is 40.}
 
-\item{config}{Optional \code{LLMR::llm_config()} used only for compaction
-summaries; NULL (default) summarizes with the agent's own model.}
+\item{threshold_chars}{Summarize when stored text exceeds this many characters.}
 
-\item{embed_config}{An LLMR embedding config (e.g.
-\code{llm_config("gemini", "gemini-embedding-001", embedding = TRUE)}).}
+\item{keep_last}{Number of recent messages to leave out of the summary.
+The minimum is two. The agent skips summarizing when no older messages remain.}
+
+\item{config}{Optional \code{\link[LLMR:llm_config]{LLMR::llm_config()}} for the summary. By default
+the agent uses its own model.}
+
+\item{embed_config}{An embedding configuration from \code{\link[LLMR:llm_config]{LLMR::llm_config()}}.
+Set \code{embedding = TRUE} if the model name lacks the word "embedding".
+LLMR asks before downloading a local model at an interactive console.
+For scripts, install the model first with \code{\link[LLMR:llm_local_install]{LLMR::llm_local_install()}}.}
+
+\item{keep_recent}{Number of recent messages to include in every chat.}
+
+\item{k}{Maximum number of older messages to retrieve.}
 }
 \value{
 A memory object to pass as \code{agent(memory = ...)}.
 }
 \description{
-An agent's memory decides which past messages enter the next context
-window. Three policies ship with the package; all are drop-in:
+An agent uses its memory to choose messages for the next \verb{$chat()} call.
+\verb{$reply()} and \verb{$ask_structured()} skip memory.
 }
 \details{
-\itemize{
-\item \code{memory_buffer(keep)}: the last \code{keep} messages, verbatim. Simple,
-predictable, and right for most short-lived agents.
-\item \code{memory_summary(threshold_chars, keep_last, config)}: unbounded
-conversations. When stored text exceeds the threshold, the agent
-automatically condenses everything but the most recent messages into one
-summary note before its next request, so context stays small without
-forgetting decisions. By default the agent's own model writes the
-summary; pass \code{config} to bill compaction to a cheaper model instead.
-\item \code{memory_recall(embed_config, keep_recent, k)}: long-horizon recall. Older
-messages are embedded (via LLMR); at each turn the \code{k} most similar to
-the current input are injected alongside the recent tail. Attached to an
-agent, each embedding operation counts toward the agent's \code{max_calls}
-budget and appears in its trace as an \code{embed} event.
-}
+\code{memory_buffer()} supplies the most recent messages. \code{memory_summary()}
+asks a model to summarize older messages before the next chat when
+all stored text together exceeds \code{threshold_chars}.
+The summary replaces the older messages and can omit details.
+
+\code{memory_recall()} adds up to \code{k} older messages to the recent ones.
+An embedding model turns text into numeric vectors called embeddings.
+The agent ranks older messages by how closely their vectors match the
+question's vector. Each call to \code{\link[LLMR:get_batched_embeddings]{LLMR::get_batched_embeddings()}} counts
+toward the agent's \code{\link[=budget]{budget()}} and appears as an \code{embed} event.
+A local embedding model keeps that calculation on your computer.
+The chat model still receives the selected messages.
 }
 \examples{
 m <- memory_buffer(keep = 10)
 m$add("user", "hello")$add("assistant", "hi")
 length(m$get())
 
-cfg   <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
-cheap <- LLMR::llm_config("groq", "llama-3.1-8b-instant")
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+scribe <- agent("Scribe", cfg, memory = memory_summary(threshold_chars = 8000))
 
-# an agent that summarizes its own past with the cheap model
-scribe <- agent("Scribe", cfg,
-                memory = memory_summary(threshold_chars = 8000,
-                                        config = cheap))
-
-# an agent that recalls relevant old exchanges by embedding similarity
-emb <- LLMR::llm_config("gemini", "gemini-embedding-001", embedding = TRUE)
+emb <- LLMR::llm_config("llamacpp", "bge-m3", embedding = TRUE)
 sage <- agent("Sage", cfg, memory = memory_recall(emb, k = 4))
 }

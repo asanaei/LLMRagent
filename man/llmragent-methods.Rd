@@ -2,11 +2,10 @@
 % Please edit documentation in R/methods_llmr.R
 \name{llmragent-methods}
 \alias{llmragent-methods}
-\title{LLMR-family methods for LLMRagent run objects}
+\title{Inspect a study and clear chat memory}
 \description{
-LLMRagent registers methods on three generics LLMR defines:
-\code{\link[LLMR:diagnostics]{LLMR::diagnostics()}} (machine-readable health numbers), \code{\link[LLMR:report]{LLMR::report()}}
-(a methods-section draft), and \code{\link[LLMR:reset]{LLMR::reset()}} (clear an apparatus's state).
-The token and outcome counts come from \code{\link[LLMR:llm_usage]{LLMR::llm_usage()}} over the run's
-call-level rows, so they agree with the rest of the ecosystem.
+\code{\link[=diagnostics]{diagnostics()}} returns counts for analysis. \code{\link[=report]{report()}} returns a
+description of the study. Both use \code{\link[LLMR:llm_usage]{LLMR::llm_usage()}} to summarize
+call records for an \link{Agent} or a run from \code{\link[=as_agent_run]{as_agent_run()}}.
+\code{\link[=reset]{reset()}} clears an agent's chat memory.
 }

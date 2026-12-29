@@ -1,29 +1,24 @@
-# agent.R ---------------------------------------------------------------------
-# The Agent: a persona + an LLMR config + tools + memory + budgets, with a
-# trace of everything it does. Failures raise typed conditions; an error is
-# never stored as if the model had said it.
-
-#' Spending and effort limits for an agent
+#' Set an agent's budget
 #'
-#' Call, tool-call, and elapsed-time limits are checked before every model
-#' round. When one is exhausted, the agent raises a condition of class
-#' `llmragent_budget_error` without making the next call. `max_tokens` is a
-#' recorded-use gate: the agent stops before the next call once recorded usage
-#' reaches the limit, but one response can take the total past it because the
-#' response's token count is not known in advance.
+#' The agent checks its limits before each model round. When it reaches
+#' a limit, it raises `llmragent_budget_error` without making the next call.
+#' A single reply can take the token total past the limit.
 #'
-#' A call whose usage the provider did not report adds nothing to the recorded
-#' total. Once an agent with a finite `max_tokens` has made such a call, each
-#' check warns that the limit is compared with recorded tokens only.
-#' [save_agent()] keeps the counters, so a budget stays binding across
-#' sessions; the elapsed-time limit restarts when the agent is loaded.
+#' The agent compares a finite `max_tokens` limit with recorded usage only
+#' and warns if any counts are missing. [save_agent()] keeps the counters.
+#' Loading the agent restarts the elapsed time limit.
 #'
-#' @param max_calls Maximum number of model calls, counting chat exchanges,
-#'   memory compactions, and retrieval-memory embedding operations.
-#' @param max_tokens Stop before the next model call once recorded sent and
-#'   received tokens reach this value.
-#' @param max_tool_calls Maximum executed tool invocations.
-#' @param max_seconds Wall-clock ceiling, measured from the agent's first call.
+#' @param max_calls Maximum number of model rounds, including failed calls.
+#'   The agent also counts calls to summarize older messages with
+#'   [memory_summary()]. It counts each call [memory_recall()] makes to
+#'   turn text into numeric vectors for finding similar messages.
+#' @param max_tokens Stop before the next model round when the provider's
+#'   reported totals reach this value. Totals can include thinking tokens.
+#'   If a total is missing, the agent adds the reported input and output counts.
+#' @param max_tool_calls Maximum tool calls, including denials and failures.
+#' @param max_seconds Wall-clock limit from the agent's first call. Approval
+#'   pauses and retry waits count. The agent checks the deadline before each
+#'   request, including retries. A request in progress can finish after it.
 #' @return An object of class `agent_budget`.
 #' @examples
 #' b <- budget(max_calls = 10, max_tokens = 50000)
@@ -55,12 +50,9 @@ budget <- function(max_calls = Inf, max_tokens = Inf,
 
 #' The Agent class
 #'
-#' Construct with [agent()], the package's only supported constructor. The
-#' methods documented here form the working interface of a constructed
-#' agent: `chat()` for stateful exchanges, `reply()` for stateless ones
-#' (used by [conversation()]), `ask_structured()` for schema-shaped answers,
-#' plus accessors for the trace, usage, and transcript. The generator itself
-#' is internal; its constructor arguments are not a public contract.
+#' Use [agent()] to create an agent. Call `$chat()` to continue a conversation
+#' or `$reply()` to ask a question without using memory. Use `$ask_structured()`
+#' when you need fields you can extract in R.
 #'
 #' @name Agent-class
 #' @aliases Agent
@@ -70,7 +62,7 @@ Agent <- R6::R6Class(
   public = list(
     #' @field name Display name, used in transcripts.
     name = NULL,
-    #' @field persona System prompt: who the agent is and how it behaves.
+    #' @field persona Text describing the agent's role.
     persona = NULL,
     #' @field config The LLMR model configuration.
     config = NULL,
@@ -84,21 +76,25 @@ Agent <- R6::R6Class(
     #' @description Create an agent (prefer the [agent()] constructor).
     #' @param name Display name.
     #' @param config An `LLMR::llm_config()`.
-    #' @param persona System prompt; character scalar or NULL.
+    #' @param persona One string, a [persona_frame()] or `NULL`.
     #' @param tools List of `LLMR::llm_tool()` objects (or a single one).
-    #' @param memory A memory object; default `memory_buffer(40)`.
+    #' @param memory A memory policy. The default is `memory_buffer(40)`.
     #' @param budget A [budget()] object.
     #' @param guardrails Optional [guardrails()] checks on inputs, outputs, and
     #'   tool calls.
     #' @param quiet If TRUE, `chat()` does not print replies.
-    #' @param caller Internal seam for tests: a function
+    #' @param caller Optional function for testing with signature
     #'   `(config, messages, tools, ...)` returning an `llmr_response`.
-    #' @param stream_caller Internal seam for tests: a function
+    #' @param .resume Internal continuation supplied by [resume_run()].
+    #' @param stream_caller Optional function for testing with signature
     #'   `(config, messages, callback, ...)` returning an `llmr_response`.
     initialize = function(name, config, persona = NULL, tools = list(),
                           memory = memory_buffer(), budget = LLMRagent::budget(),
                           guardrails = NULL,
-                          quiet = FALSE, caller = NULL, stream_caller = NULL) {
+                          quiet = FALSE, caller = NULL, stream_caller = NULL,
+                          .resume = NULL) {
+      if (!is.null(.resume) && !is.null(private$stream_caller))
+        stop("Use resume_run() to continue a checkpoint.", call. = FALSE)
       stopifnot(is.character(name), length(name) == 1L, nzchar(name))
       .check_config(config)
       if (inherits(tools, "llmr_tool")) tools <- list(tools)
@@ -116,20 +112,29 @@ Agent <- R6::R6Class(
       private$guardrails <- guardrails
       self$name <- name
       self$config <- config
-      # A persona may be supplied as a plain string (the common case) or as a
-      # persona_frame() (richer, with source/scope/variant hashes). Normalize to
-      # the string every existing call site reads; stash the frame for provenance.
+      # Use the persona text in requests and keep the frame for provenance.
       if (inherits(persona, "persona_frame")) {
         private$.persona_frame <- persona
         self$persona <- persona$text
       } else {
         self$persona <- persona
       }
+      # A saved MCP closure can carry the original listing in a pin table.
+      # Rebuild its call from that listing and keep any policy refusal intact.
+      for (i in seq_along(tools)) {
+        tool <- tools[[i]]
+        if (is.null(.tool_governance(tool)$mcp)) next
+        saved <- environment(tool$fn)
+        if (is.null(saved$pins) || isTRUE(saved$refuse)) next
+        tools[[i]]$fn <- .mcp_function(
+          saved$name, saved$description, saved$schema, saved$pins[[saved$name]]$annotations,
+          saved$tr, saved$pin_schemas, saved$max_bytes)
+      }
       self$tools <- tools
       self$memory <- memory
       self$budget <- budget
       private$quiet <- isTRUE(quiet)
-      private$caller <- caller %||% private$default_caller
+      private$caller <- caller
       private$stream_caller <- stream_caller %||% private$default_stream_caller
       private$spans <- list()
       private$agent_id <- .llmragent_id("agent")
@@ -141,8 +146,13 @@ Agent <- R6::R6Class(
           private$assert_budget()
           if (is.null(private$t_first)) private$t_first <- Sys.time()
           t0 <- Sys.time()
-          out <- LLMR::get_batched_embeddings(texts, embed_config)
           private$n_calls <- private$n_calls + 1L
+          out <- tryCatch(LLMR::get_batched_embeddings(texts, private$timed_config(embed_config)),
+                          error = identity, interrupt = identity)
+          if (inherits(out, "condition")) {
+            private$account(out, t0, texts, embed_config, event = "embed")
+            stop(out)
+          }
           private$n_unknown_usage <- private$n_unknown_usage + 1L
           private$span_add(
             "embed",
@@ -151,32 +161,53 @@ Agent <- R6::R6Class(
           out
         })
       }
+      if (!is.null(.resume)) {
+        st <- .resume$agent_state
+        if (!is.null(st)) self$restore_accounting(st$usage, st$spans, st$agent_id)
+        private$t_first <- st$started_at %||% (Sys.time() - (st$seconds %||% 0))
+        # The restored agent is the only copy with the charges incurred
+        # during continuation. Keep it available if the exchange stops.
+        failed <- function(e) {
+          if (!inherits(e, "llmragent_pending_approval")) e$agent <- self
+          stop(e)
+        }
+        tryCatch({
+          resp <- private$call_tools(NULL, .resume$chat_text, .resume)
+          private$finish(resp, .resume$chat_text)
+        }, error = failed, interrupt = failed)
+      }
       invisible(self)
     },
 
-    #' @description Stateful exchange: the message and the reply are stored in
-    #'   memory, so consecutive calls form a conversation. Tools (if any) are
-    #'   executed automatically through LLMR's tool loop.
+    #' @description Ask a question using chat memory. The agent adds the
+    #' message and reply to memory after a completed turn. A tool can pause
+    #' the turn for approval.
     #' @param text User message (character scalar).
     #' @param ... Passed to the underlying LLMR call (e.g. `tries`).
-    #' @param stream If TRUE, print the reply token by token as it is
-    #'   generated (via `LLMR::call_llm_stream()`). Streaming is unavailable
-    #'   when the agent has tools; such calls fall back to the tool loop with
-    #'   a one-time warning.
+    #' @param stream If `TRUE`, print text as it arrives unless `quiet` is
+    #'   set. With tools, the agent warns and uses the regular tool loop.
     #' @return The reply text, invisibly. The full `llmr_response` of the last
     #'   exchange is available as `$last_response`.
     chat = function(text, ..., stream = FALSE) {
-      stopifnot(is.character(text), length(text) == 1L)
+      stopifnot(is.character(text), length(text) == 1L, !is.na(text))
       private$assert_budget()
       private$run_guardrails("input", text)
       if (self$memory$needs_compaction()) {
         if (is.null(private$t_first)) private$t_first <- Sys.time()
         t0 <- Sys.time()
-        cres <- self$memory$compact(self$config)
+        private$n_calls <- private$n_calls + 1L
+        cres <- tryCatch(self$memory$compact(private$timed_config(self$config)),
+                         error = identity, interrupt = identity)
+        if (inherits(cres, "condition")) {
+          private$account(cres, t0, event = "compact")
+          stop(cres)
+        }
         cdur <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
         if (inherits(cres, "llmr_response")) {
-          private$account(cres, cdur, event = "compact")
+          private$account(cres, t0, event = "compact")
         } else {
+          # The memory policy kept every message and made no request.
+          private$n_calls <- private$n_calls - 1L
           private$trace_add("compact", duration = cdur)
         }
         private$assert_budget()
@@ -187,50 +218,35 @@ Agent <- R6::R6Class(
         stream <- FALSE
       }
       msgs <- private$context_for(text)
-      resp <- if (isTRUE(stream)) {
-        private$call_model_stream(msgs, ...)
-      } else {
-        private$call_model(msgs, ...)
-      }
-      reply <- as.character(resp)
-      # Output guardrails run before the reply enters memory: a blocked output
-      # must not be stored (consistent with "failures are never replies").
-      private$run_guardrails("output", reply)
-      self$memory$add("user", text)
-      self$memory$add("assistant", reply)
-      if (!private$quiet && !isTRUE(stream)) {
-        cli::cli_text("{.strong {self$name}}: {reply}")
-      }
-      invisible(reply)
+      resp <- private$call_model(msgs, ..., .chat_text = text, .stream = isTRUE(stream))
+      invisible(private$finish(resp, text, stream))
     },
 
-    #' @description Stateless exchange: persona and tools apply, but nothing
-    #'   is written to memory. [conversation()] uses this so the shared
-    #'   transcript remains the single source of truth.
+    #' @description Return a reply without reading or changing chat memory.
+    #' The agent can use tools and the call counts toward its budget.
     #' @param messages A character scalar, named character vector, or message
     #'   list as accepted by `LLMR::call_llm()`. The persona is prepended as a
     #'   system message when the input does not carry one.
     #' @param ... Passed to the underlying LLMR call.
     #' @return The reply text (character scalar).
     reply = function(messages, ...) {
+      if (inherits(messages, "llmragent_checkpoint"))
+        stop("Use resume_run() to continue a checkpoint.", call. = FALSE)
       private$assert_budget()
       private$run_guardrails("input", private$payload_text(messages))
       msgs <- private$with_persona(messages)
       resp <- private$call_model(msgs, ...)
-      out <- as.character(resp)
-      private$run_guardrails("output", out)
-      out
+      private$finish(resp)
     },
 
-    #' @description Ask for a schema-shaped answer, parsed into an R list.
-    #'   Stateless (memory is not written); the reply is parsed locally.
-    #' @param text The question or instruction: a character scalar, or a message
-    #'   list as accepted by `LLMR::call_llm()` (the persona is prepended as a
-    #'   system message when the list has none).
+    #' @description Ask for a structured reply without chat memory or
+    #' agent tools. The agent parses the reply in R.
+    #' @param text A question or a message list accepted by [LLMR::call_llm()].
+    #'   The agent adds its persona if the messages lack a system message.
     #' @param schema A JSON Schema (R list).
     #' @param ... Passed to the underlying LLMR call.
-    #' @return The parsed object (list), or NULL when parsing failed; the raw
-    #'   reply stays available in `$last_response`.
+    #' @return A list, or `NULL` if parsing fails. The response stays
+    #'   available in `$last_response`.
     ask_structured = function(text, schema, ...) {
       stopifnot(is.list(schema))
       private$assert_budget()
@@ -243,12 +259,10 @@ Agent <- R6::R6Class(
       LLMR::llm_parse_structured(resp)
     },
 
-    #' @description The trace: one row per event (model calls, tool runs,
-    #'   memory compactions, retrieval embeddings, budget stops) with tokens
-    #'   and timing. This is a
-    #'   projection of the internal span store onto the legacy event vocabulary;
-    #'   richer event types (guardrail, approval, stream) and span linkage are
-    #'   available via `as_agent_run(agent)` and `tibble::as_tibble(run, "event")`.
+    #' @description List model calls and tool events, along with memory
+    #' operations and budget stops. The token and duration columns are `NA`
+    #' when unavailable. Use `tibble::as_tibble(as_agent_run(a), level = "event")`
+    #' for guardrail checks and event IDs.
     trace = function() {
       empty <- tibble::tibble(
         ts = as.POSIXct(character(0)), event = character(0),
@@ -269,54 +283,44 @@ Agent <- R6::R6Class(
       }))
     },
 
-    #' @description The internal span store (one row per event, richer than
-    #'   `trace()`): the source the run object reads. Mainly for `as_agent_run()`;
-    #'   most users want `trace()` or a run object.
+    #' @description Return the event records that [as_agent_run()] uses.
     internal_spans = function() private$spans,
 
-    #' @description Bind this agent to an active run so its spans are stamped
-    #'   with `run_id`/`parent_id` (internal; used by the conversation and
-    #'   delegation machinery). Pass `run_id = NULL` to unbind.
+    #' @description Tag the agent's events with the current run and parent IDs.
     #' @param run_id The active run's id, or NULL to unbind.
     #' @param parent A parent span id for nesting (e.g. a supervisor's tool span).
-    bind_run = function(run_id = NULL, parent = NA_character_) {
+    #' @param context Unused.
+    bind_run = function(run_id = NULL, parent = NA_character_, context = NULL) {
       private$.run_id <- run_id
       private$.run_parent <- parent
       invisible(self)
     },
 
-    #' @description This agent's stable id (assigned at construction; used to
-    #'   attribute spans and to detect shared instances across experiment cells).
+    #' @description Return the ID used by [check_state_leakage()].
     id = function() private$agent_id,
 
-    #' @description The agent's `persona_frame()` if one was supplied, else NULL
-    #'   (a plain-string persona). Used by the provenance layer for persona
-    #'   hashing and scope conditions.
+    #' @description Return the agent's [persona_frame()] or `NULL` if the agent has none.
     persona_frame = function() private$.persona_frame,
 
-    #' @description The agent's [guardrails()] object, or NULL when none are
-    #'   attached. Used by the persistence and approval-checkpoint layers so a
-    #'   rebuilt agent keeps its policy.
+    #' @description Return the agent's [guardrails()] or `NULL` if the agent has none.
     guardrail_set = function() private$guardrails,
 
-    #' @description Totals: calls made, tokens spent, tool calls, elapsed
-    #'   time, and the number of operations whose usage was not reported.
+    #' @description Summarize usage since the agent's first call.
     #' @return A one-row tibble with `calls`, `tokens_sent`, `tokens_received`,
     #'   `tokens_total`, `tool_calls`, `seconds`, and `n_unknown_usage`.
     #' @details
-    #' The token columns sum the counts providers reported. `n_unknown_usage`
-    #' counts model calls and embedding operations whose sent or received
-    #' count was not reported; it is `NA` when the agent was restored from
-    #' accounting, or resumed from an approval checkpoint, that did not keep
-    #' this count. The counters include tool-loop
-    #' rounds and embedding operations that have no call record of their own,
-    #' so they need not equal [diagnostics()] over the agent's call level.
+    #' The agent sums provider totals separately from input and output counts.
+    #' A total can include thinking tokens absent from visible output.
+    #' `n_unknown_usage` counts operations with missing input or output
+    #' counts. It is `NA` if the saved agent or checkpoint lacks that count.
+    #' The agent also counts calls to summarize or search [memory].
+    #' [diagnostics()] counts only the model rounds in the call table.
     usage = function() {
       tibble::tibble(
         calls = private$n_calls,
         tokens_sent = private$tok_sent,
         tokens_received = private$tok_rec,
-        tokens_total = private$tok_sent + private$tok_rec,
+        tokens_total = private$tok_total,
         tool_calls = private$n_tool_calls,
         seconds = if (is.null(private$t_first)) 0 else
           as.numeric(difftime(Sys.time(), private$t_first, units = "secs")),
@@ -324,7 +328,9 @@ Agent <- R6::R6Class(
       )
     },
 
-    #' @description The agent's own conversation memory as a tibble.
+    #' @description Return the messages the memory policy supplies without
+    #' a search query. With retrieval memory this includes only recent messages.
+    #' @return A tibble with columns `role` and `content`.
     transcript = function() {
       msgs <- self$memory$get()
       tibble::tibble(
@@ -333,16 +339,14 @@ Agent <- R6::R6Class(
       )
     },
 
-    #' @description Forget the conversation (memory only; trace and usage
-    #'   counters are kept, since money was spent).
+    #' @description Clear chat memory and keep the trace and usage counters.
     reset = function() { self$memory$clear(); invisible(self) },
 
-    #' @description Restore accounting after [load_agent()] (internal). Call,
-    #'   token, and tool counters carry over so budgets stay binding across
-    #'   sessions; the wall-clock budget restarts. Accounting saved without
-    #'   `n_unknown_usage` restores that count as `NA`.
+    #' @description Restore the saved counters. Loading restarts the time
+    #' limit. If the saved data lack `n_unknown_usage`, its value is `NA`.
     #' @param usage A list or one-row frame with `calls`, `tokens_sent`,
-    #'   `tokens_received`, `tool_calls`, and optionally `n_unknown_usage`.
+    #'   `tokens_received` and `tool_calls`. It can also supply `tokens_total`
+    #'   and `n_unknown_usage`.
     #' @param spans A list of span records as returned by `$internal_spans()`.
     #' @param agent_id The agent's persisted id (so a reloaded agent keeps its
     #'   identity for leakage checks).
@@ -352,6 +356,18 @@ Agent <- R6::R6Class(
         private$n_calls      <- as.integer(usage$calls %||% 0L)
         private$tok_sent     <- .add_na0(0L, usage$tokens_sent)
         private$tok_rec      <- .add_na0(0L, usage$tokens_received)
+        private$tok_total <- usage$tokens_total
+        if (is.null(private$tok_total)) {
+          # Restore any billed tokens beyond visible output from saved spans.
+          private$tok_total <- private$tok_sent + private$tok_rec
+          for (span in spans) {
+            u <- span$meta$usage
+            total <- .usage_count(u$total)
+            if (is.na(total)) next
+            visible <- .add_na0(.add_na0(0L, u$sent), u$rec)
+            private$tok_total <- private$tok_total + max(0L, total - visible)
+          }
+        }
         private$n_tool_calls <- as.integer(usage$tool_calls %||% 0L)
       }
       private$n_unknown_usage <- as.integer(usage$n_unknown_usage %||% NA_integer_)
@@ -381,7 +397,7 @@ Agent <- R6::R6Class(
       invisible(self)
     },
 
-    #' @field last_response The `llmr_response` from the most recent call.
+    #' @field last_response The most recent model response or `NULL` before a reply.
     last_response = NULL
   ),
 
@@ -395,32 +411,13 @@ Agent <- R6::R6Class(
     guardrails = NULL,
     .run_id = NULL,
     .run_parent = NA_character_,
-    last_messages = NULL,
-    last_cfg = NULL,
     n_calls = 0L,
     n_tool_calls = 0L,
     tok_sent = 0L,
     tok_rec = 0L,
+    tok_total = 0L,
     n_unknown_usage = 0L,
     t_first = NULL,
-
-    default_caller = function(config, messages, tools, ...) {
-      if (!length(tools)) {
-        return(LLMR::call_llm_robust(config, messages, ...))
-      }
-      bounded_budget <- any(is.finite(c(
-        self$budget$max_calls, self$budget$max_tokens,
-        self$budget$max_tool_calls, self$budget$max_seconds)))
-      if (.has_gated_tool(tools) || private$has_tool_guardrails() ||
-          bounded_budget) {
-        # Approval, pre-execution guardrails, and per-round budgets need the
-        # pause points provided by the native loop.
-        return(.native_tool_loop(config, messages, tools, agent = self, ...))
-      }
-      remaining <- self$budget$max_tool_calls - private$n_tool_calls
-      LLMR::call_llm_tools(config, messages, tools = tools,
-                           max_tool_calls = remaining, ...)
-    },
 
     default_stream_caller = function(config, messages, callback, ...) {
       LLMR::call_llm_stream(config, messages, callback = callback, ...)
@@ -472,185 +469,180 @@ Agent <- R6::R6Class(
       c(msgs, list(list(role = "user", content = text)))
     },
 
+    # Check the reply before adding either half of a chat exchange.
+    finish = function(resp, text = NULL, stream = FALSE) {
+      reply <- as.character(resp)
+      private$run_guardrails("output", reply)
+      if (!is.null(text) && length(reply) == 1L && !is.na(reply) &&
+          !identical(resp$tool_loop$status, "limit") &&
+          !isTRUE(resp$finish_reason %in% c("tool", "length", "filter"))) {
+        self$memory$add("user", text)
+        self$memory$add("assistant", reply)
+        if (!private$quiet && !isTRUE(stream)) cli::cli_text("{.strong {self$name}}: {reply}")
+      }
+      reply
+    },
+
     call_model = function(messages, ..., .config_override = NULL,
-                          .tools_override = NULL) {
-      # Rechecked here, not only at the turn's entry: accounted work earlier in
-      # the same turn (compaction, retrieval embeddings) must not let the model
-      # call slip past the gate.
+                          .tools_override = NULL, .chat_text = NULL, .stream = FALSE) {
+      # Summarization and retrieval may have spent the rest of the budget.
       private$assert_budget()
       cfg <- .config_override %||% self$config
       tls <- .tools_override %||% self$tools
-      # Stash what we are about to send so account() can build the canonical
-      # per-call provenance row (llm_response_record needs the request + config).
-      private$last_messages <- messages
-      private$last_cfg <- cfg
       if (is.null(private$t_first)) private$t_first <- Sys.time()
-      t0 <- Sys.time()
-      resp <- tryCatch(
-        private$caller(cfg, messages, tls, ...),
-        llmr_tool_limit = function(e) {
-          # The loop aborted mid-exchange, so the exact spend never reaches
-          # account(). Account the exchange CONSERVATIVELY (fail closed): the
-          # loop was granted the remaining tool-call allowance and stops only
-          # when the model asks for a call beyond it, so charge the full
-          # allowance to n_tool_calls, and at least one model call to n_calls.
-          # Exact token usage is unavailable here, so the count of calls with
-          # unreported usage becomes unknown (NA); the tool-call and call
-          # ceilings still bind cumulatively across exchanges, which is the
-          # budget's guarantee.
-          allowance <- self$budget$max_tool_calls - private$n_tool_calls
-          if (is.finite(allowance) && allowance > 0) {
-            private$n_tool_calls <- private$n_tool_calls + as.integer(allowance)
-          }
-          private$n_calls <- private$n_calls + 1L
-          private$n_unknown_usage <- NA_integer_
-          private$span_add("budget_stop", note = "max_tool_calls")
-          rlang::abort(
-            message = sprintf(
-              "Agent '%s' budget exceeded: max_tool_calls (mid tool loop).",
-              self$name),
-            class = c("llmragent_budget_error", "error", "condition"),
-            parent = e)
-        })
-      private$account(resp, as.numeric(difftime(Sys.time(), t0, units = "secs")))
-      resp
-    },
-
-    call_model_stream = function(messages, ...) {
-      private$assert_budget()
-      private$last_messages <- messages
-      private$last_cfg <- self$config
-      if (is.null(private$t_first)) private$t_first <- Sys.time()
-      if (!private$quiet) cli::cli_text("{.strong {self$name}}:")
-      cb <- if (private$quiet) function(chunk) invisible(NULL)
-            else function(chunk) cat(chunk)
-      t0 <- Sys.time()
-      resp <- private$stream_caller(self$config, messages, callback = cb, ...)
-      if (!private$quiet) cat("\n")
-      # A streamed call is still a model call: keep event = "call" so trace()
-      # semantics are unchanged. The span records streamed = TRUE in $meta.
-      private$account(resp, as.numeric(difftime(Sys.time(), t0, units = "secs")),
-                      event = "call", streamed = TRUE)
-      resp
-    },
-
-    account = function(resp, dur, event = "call", streamed = FALSE) {
-      if (identical(event, "call")) self$last_response <- resp
-      ended <- Sys.time()
-      started <- ended - dur
-
-      # a tool loop is several model calls; LLMR reports the aggregate in
-      # attr "tool_loop", while tokens(resp) covers only the final call
-      loop <- if (is.list(resp)) resp$tool_loop else NULL
-      loop <- loop %||% attr(resp, "tool_loop")
-      if (is.list(loop) && !is.null(loop$model_calls)) {
-        total_calls <- max(1L, as.integer(loop$model_calls))
-        accounted_calls <- as.integer(loop$accounted_model_calls %||% 0L)
-        private$n_calls <- private$n_calls + max(0L, total_calls - accounted_calls)
-        sent <- .usage_count(loop$sent)
-        rec <- .usage_count(loop$rec)
-        unknown <- .loop_unknown_usage(loop)
-        charged <- loop$accounted_unknown_usage %||% 0L
-        private$n_unknown_usage <- private$n_unknown_usage + max(0L, unknown - charged)
-        sent_new <- if (is.na(sent %||% NA_integer_)) sent else
-          max(0L, as.integer(sent) - as.integer(loop$accounted_sent %||% 0L))
-        rec_new <- if (is.na(rec %||% NA_integer_)) rec else
-          max(0L, as.integer(rec) - as.integer(loop$accounted_rec %||% 0L))
-      } else {
-        u <- LLMR::tokens(resp)
-        private$n_calls <- private$n_calls + 1L
-        sent <- .usage_count(u$sent)
-        rec <- .usage_count(u$rec)
-        private$n_unknown_usage <- private$n_unknown_usage + as.integer(is.na(sent) || is.na(rec))
-        sent_new <- sent
-        rec_new <- rec
+      if (length(tls) && is.null(private$caller)) {
+        if ("checkpoint" %in% ...names())
+          stop("Use approve_tool_call() and resume_run() to continue a checkpoint.", call. = FALSE)
+        return(private$call_tools(messages, .chat_text, checkpoint = NULL, ...))
       }
-      private$tok_sent <- .add_na0(private$tok_sent, sent_new)
-      private$tok_rec  <- .add_na0(private$tok_rec, rec_new)
 
-      # Build the response record from the reply and its request context.
-      record_error <- NULL
-      rec_row <- tryCatch({
+      cfg <- private$timed_config(cfg)
+      started <- Sys.time()
+      private$n_calls <- private$n_calls + 1L
+      resp <- tryCatch({
+        if (.stream) {
+          if (!private$quiet) cli::cli_text("{.strong {self$name}}:")
+          cb <- if (private$quiet) function(chunk) invisible(NULL) else function(chunk) cat(chunk)
+          out <- private$stream_caller(cfg, messages, callback = cb, ...)
+          if (!private$quiet) cat("\n")
+          out
+        } else if (is.null(private$caller)) {
+          LLMR::call_llm_robust(cfg, messages, ...)
+        } else private$caller(cfg, messages, tls, ...)
+      }, error = identity, interrupt = identity)
+      private$account(resp, started, messages, cfg, streamed = .stream)
+      if (inherits(resp, "condition")) stop(resp)
+      self$last_response <- resp
+      resp
+    },
+
+    call_tools = function(messages, text, checkpoint, ...) {
+      state <- checkpoint$state
+      decision <- checkpoint$decision
+      if (!is.null(checkpoint)) private$check_time()
+      tools <- self$tools
+      index <- stats::setNames(tools, vapply(tools, `[[`, "", "name"))
+      if (isTRUE(checkpoint$restore_history)) {
+        # Checkpoints with aggregate charges alone still need tool spans.
+        for (h in state$loop$history) {
+          if (!is.null(h$arguments_raw) || startsWith(h$result, "ERROR: the reply was cut off"))
+            h$status <- "refused"
+          private$record_tool(h)
+        }
+      }
+
+      # Reserve each call before control passes to the model or tool.
+      # An interrupt can leave the result unavailable after a side effect.
+      hook <- function(call, loop) {
+        if (is.null(call)) {
+          private$assert_budget()
+          private$n_calls <- private$n_calls + 1L
+          return(NULL)
+        }
+        private$check_time()
+        if (private$n_tool_calls + 1L > self$budget$max_tool_calls)
+          private$budget_fail("max_tool_calls", sprintf("%d tool calls made", private$n_tool_calls))
+
+        args <- call$arguments
+        choice <- NULL
+        if (!is.null(decision)) {
+          # The decision covers only the first pending call, even if the
+          # model requests the same tool several times in the same turn.
+          d <- decision
+          decision <<- NULL
+          if (!isTRUE(d$decision %in% c("approve", "reject", "edit")))
+            stop("Invalid tool approval decision.", call. = FALSE)
+          if (d$decision == "reject") choice <- list(action = "deny",
+            message = sprintf("DENIED: the human reviewer rejected the call to '%s'.", call$name))
+          if (d$decision == "edit") {
+            args <- d$edit
+            choice <- list(action = "edit", arguments = args)
+          }
+        } else if (isTRUE(.tool_governance(index[[call$name]])$requires_approval)) {
+          return(list(action = "pause"))
+        }
+        if (!identical(choice$action, "deny"))
+          private$run_tool_guardrails(call$name, args, phase = "pre")
+        private$check_time()
+        private$n_tool_calls <- private$n_tool_calls + 1L
+        choice
+      }
+      attr(hook, "on_record") <- function(round = NULL, tool = NULL) {
+        if (!is.null(tool)) return(private$record_tool(tool))
+        cfg <- self$config
+        cfg$model_params$tools <- round$tools
+        private$account(NULL, round$started_at, round$request, cfg, round = round)
+      }
+
+      resp <- LLMR::call_llm_tools(private$timed_config(self$config), messages, tools,
+                                   ..., on_tool_call = hook, state = state)
+      if (identical(resp$tool_loop$status, "paused")) {
+        cp <- .make_checkpoint(self, resp, text, private$quiet, private$t_first)
+        .pause_for_approval(cp)
+      }
+      self$last_response <- resp
+      resp
+    },
+
+    record_tool = function(h) {
+      args <- h$arguments_raw %||% as.character(jsonlite::toJSON(
+        h$arguments, auto_unbox = TRUE, null = "null", digits = 17))
+      private$span_add("tool", tool = h$name, status = h$status %||% NA_character_,
+        note = substr(h$result, 1L, 200L),
+        meta = list(arguments = args, result = h$result, round = h$round))
+      if (!isTRUE(h$status %in% c("refused", "denied", "interrupted")))
+        private$run_tool_guardrails(h$name, args, h$result, phase = "post")
+    },
+
+    account = function(resp, started, messages = NULL, cfg = self$config,
+                       event = "call", streamed = FALSE, round = NULL) {
+      ended <- round$ended_at %||% Sys.time()
+      u <- round$usage %||% LLMR::tokens(resp)
+      sent <- .usage_count(u$sent)
+      rec <- .usage_count(u$rec)
+      total <- .usage_count(u$total)
+      if (is.na(total)) total <- .add_na0(.add_na0(0L, sent), rec)
+      private$tok_total <- private$tok_total + total
+      private$n_unknown_usage <- private$n_unknown_usage + as.integer(is.na(sent) || is.na(rec))
+      private$tok_sent <- .add_na0(private$tok_sent, sent)
+      private$tok_rec <- .add_na0(private$tok_rec, rec)
+
+      record_error <- round$record_error
+      row <- if (!is.null(round)) round$record else tryCatch({
         rr <- LLMR::llm_response_record(
-          resp, request = private$last_messages, config = private$last_cfg,
-          started_at = started, ended_at = ended)
+          resp, config = cfg, started_at = started, ended_at = ended)
         if (!.usable_record(rr)) stop("The response record is not a usable call row.")
         rr
       }, error = function(e) { record_error <<- conditionMessage(e); NULL })
-      ok <- if (!is.null(rec_row)) isTRUE(rec_row$success[[1]]) else !inherits(resp, "error")
-
-      hist <- if (is.list(resp)) resp$tool_history else NULL
-      hist <- hist %||% attr(resp, "tool_history")
-      if (is.data.frame(hist) && nrow(hist)) {
-        # A call refused for unparseable arguments or a truncated reply is
-        # in the history, with the error result the model received, but it
-        # did not run: it is recorded with status "refused", is not counted
-        # as a tool call, and is not checked by tool-stage guardrails.
-        refused <- vapply(seq_len(nrow(hist)), function(i)
-          .tool_row_refused(hist$arguments[i], hist$result[i]), logical(1))
-        accounted_tools <- as.integer(loop$accounted_tool_calls %||% 0L)
-        executed <- as.integer(loop$tool_calls %||% sum(!refused))
-        private$n_tool_calls <- private$n_tool_calls +
-          max(0L, executed - accounted_tools)
-        for (i in seq_len(nrow(hist))) {
-          private$span_add(
-            "tool", tool = hist$name[i],
-            status = if (refused[i]) "refused" else NA_character_,
-            note = substr(hist$result[i], 1L, 200L),
-            meta = list(
-              arguments = hist$arguments[i],
-              result = hist$result[i],
-              arguments_hash = LLMR::llm_hash(hist$arguments[i]),
-              result_hash = LLMR::llm_hash(hist$result[i]),
-              round = if ("round" %in% names(hist)) hist$round[i] else NA_integer_))
-          # Tool-stage guardrails: check each executed call's name/arguments/
-          # result. A blocking guardrail aborts the exchange (a poisoned tool
-          # result does not silently reach downstream use); every verdict is
-          # recorded as a guardrail event.
-          if (!refused[i]) {
-            private$run_tool_guardrails(hist$name[i], hist$arguments[i],
-                                        hist$result[i], phase = "post")
-          }
-        }
-      }
+      error_class <- round$error_class %||% if (inherits(resp, "condition")) class(resp)[1L]
+      failed <- !is.null(error_class) || isFALSE(row$success)
+      adjustments <- round$adjustments %||% resp$adjustments
       private$span_add(
-        event,
-        tokens_sent = suppressWarnings(as.integer(sent)),
-        tokens_received = suppressWarnings(as.integer(rec)),
-        duration = dur, started_at = started, ended_at = ended,
-        status = if (ok && !is.null(record_error)) "unrecorded" else if (ok) "ok" else "error",
-        note = record_error %||% NA_character_,
-        request_hash = if (is.data.frame(rec_row)) rec_row[["request_hash"]][[1]] %||% NA_character_ else NA_character_,
-        response_id = if (is.data.frame(rec_row)) rec_row[["response_id"]][[1]] %||% NA_character_ else NA_character_,
-        # Carry the rendered request messages, the config's generation params,
-        # the served model id, the usage, and the reply so the archive can emit
-        # a true LLMR audit-log record (request body included) even when
-        # llm_log_enable() was not active. The params matter for the join
-        # invariant: request_hash is keyed on them, so an archived request body
-        # written without them would recompute to a different hash.
-        meta = list(record = rec_row, record_error = record_error, streamed = isTRUE(streamed),
-                    request = private$last_messages,
-                    params = private$last_cfg$model_params %||% list(),
-                    provider = private$last_cfg$provider %||% NA_character_,
-                    model = private$last_cfg$model %||% NA_character_,
-                    model_version = if (inherits(resp, "llmr_response")) resp$model_version else NA_character_,
-                    finish_reason = if (inherits(resp, "llmr_response")) resp$finish_reason else NA_character_,
-                    text = if (inherits(resp, "llmr_response")) resp$text else NA_character_,
-                    usage = if (inherits(resp, "llmr_response")) resp$usage else NULL))
-      if (!is.null(record_error)) warning(
-        "The reply was received, but its call record could not be constructed. ",
-        record_error, call. = FALSE)
+        event, tokens_sent = sent, tokens_received = rec,
+        duration = as.numeric(difftime(ended, started, units = "secs")),
+        started_at = started, ended_at = ended,
+        status = if (failed) "error" else if (is.null(row)) "unrecorded" else "ok",
+        note = error_class %||% record_error %||% NA_character_,
+        response_id = row$response_id %||% NA_character_,
+        meta = list(record = row, record_error = record_error, error_class = error_class,
+                    streamed = isTRUE(streamed), request = messages,
+                    round = round$round,
+                    params = cfg$model_params %||% list(), provider = cfg$provider,
+                    model = cfg$model, model_version = row$model_version %||% resp$model_version,
+                    finish_reason = row$finish_reason %||% resp$finish_reason,
+                    text = row$response_text %||% resp$text, usage = u,
+                    adjustments = adjustments))
+      if (is.null(round) && !is.null(record_error)) warning(
+        "The call record could not be constructed. ", record_error, call. = FALSE)
       invisible(NULL)
     },
 
-    # The single low-level event-recording primitive. Every span carries
-    # identity (span_id/parent_id/run_id/agent_id) so a run object can stitch
-    # multiple agents' events into one graph.
+    # The run uses these IDs to link events across agents.
     span_add = function(event_type, tokens_sent = NA_integer_,
                         tokens_received = NA_integer_, tool = NA_character_,
                         duration = NA_real_, note = NA_character_,
                         status = NA_character_, started_at = NULL, ended_at = NULL,
-                        request_hash = NA_character_, response_id = NA_character_,
+                        response_id = NA_character_,
                         meta = NULL) {
       now <- Sys.time()
       private$spans[[length(private$spans) + 1L]] <- list(
@@ -666,15 +658,13 @@ Agent <- R6::R6Class(
         tokens_sent = tokens_sent,
         tokens_received = tokens_received,
         tool = tool,
-        request_hash = request_hash,
         response_id = response_id,
         note = note,
         meta = meta)
       invisible(NULL)
     },
 
-    # Emit one guardrail span per evaluated check (pass or fail). Surfaced in the
-    # event level, never in trace() (the legacy vocabulary filter omits it).
+    # Guardrail checks appear in the event table.
     guard_record = function(name, status, reason) {
       private$span_add("guardrail", tool = name, status = status, note = reason)
     },
@@ -689,12 +679,6 @@ Agent <- R6::R6Class(
                       record = function(n, s, r) private$guard_record(n, s, r))
     },
 
-    has_tool_guardrails = function() {
-      gs <- private$guardrails
-      !is.null(gs) && any(vapply(
-        gs, function(g) identical(g$stage, "tool"), logical(1)))
-    },
-
     # Run tool-stage guardrails immediately before execution or over the
     # resulting value afterward.
     run_tool_guardrails = function(name, arguments, result = NULL,
@@ -702,46 +686,19 @@ Agent <- R6::R6Class(
       phase <- match.arg(phase)
       gs <- private$guardrails
       if (is.null(gs) || !length(gs)) return(invisible(NULL))
-      if (!private$has_tool_guardrails()) return(invisible(NULL))
       payload <- list(name = name, arguments = arguments, result = result)
       .run_guardrails(gs, stage = "tool", payload = payload,
                       context = list(agent = self$name, phase = phase),
                       record = function(n, s, r) private$guard_record(n, s, r))
     },
 
-    # Back-compat shim for the few non-call event emitters (budget_stop,
-    # compaction fallback). Forwards to span_add with the legacy fields.
+    # These events carry usage counts without a model response.
     trace_add = function(event, tokens_sent = NA_integer_,
                          tokens_received = NA_integer_, tool = NA_character_,
                          duration = NA_real_, note = NA_character_) {
       private$span_add(event, tokens_sent = tokens_sent,
                        tokens_received = tokens_received, tool = tool,
                        duration = duration, note = note)
-    },
-
-    account_pending_loop = function(agg) {
-      accounted_calls <- as.integer(agg$accounted_model_calls %||% 0L)
-      accounted_sent <- as.integer(agg$accounted_sent %||% 0L)
-      accounted_rec <- as.integer(agg$accounted_rec %||% 0L)
-      accounted_tools <- as.integer(agg$accounted_tool_calls %||% 0L)
-      private$n_calls <- private$n_calls +
-        max(0L, as.integer(agg$model_calls %||% 0L) - accounted_calls)
-      private$tok_sent <- .add_na0(private$tok_sent,
-        max(0L, .usage_count(agg$sent) - accounted_sent))
-      private$tok_rec <- .add_na0(private$tok_rec,
-        max(0L, .usage_count(agg$rec) - accounted_rec))
-      if (is.null(agg$n_unknown_usage)) agg$n_unknown_usage <- .loop_unknown_usage(agg)
-      charged <- agg$accounted_unknown_usage %||% 0L
-      private$n_unknown_usage <- private$n_unknown_usage +
-        max(0L, agg$n_unknown_usage - charged)
-      agg$accounted_unknown_usage <- agg$n_unknown_usage
-      private$n_tool_calls <- private$n_tool_calls +
-        max(0L, as.integer(agg$tool_calls %||% 0L) - accounted_tools)
-      agg$accounted_model_calls <- as.integer(agg$model_calls %||% 0L)
-      agg$accounted_sent <- as.integer(agg$sent %||% 0L)
-      agg$accounted_rec <- as.integer(agg$rec %||% 0L)
-      agg$accounted_tool_calls <- as.integer(agg$tool_calls %||% 0L)
-      agg
     },
 
     budget_fail = function(what, detail) {
@@ -765,18 +722,25 @@ Agent <- R6::R6Class(
         warning(sprintf("Token usage is incomplete for agent '%s'; max_tokens is checked against recorded tokens only.",
                         self$name), call. = FALSE)
       }
-      if ((private$tok_sent + private$tok_rec) >= b$max_tokens) {
-        fail("max_tokens", sprintf("%d tokens used",
-                                   private$tok_sent + private$tok_rec))
-      }
+      if (private$tok_total >= b$max_tokens)
+        fail("max_tokens", sprintf("%s tokens used", private$tok_total))
       if (private$n_tool_calls >= b$max_tool_calls) {
         fail("max_tool_calls", sprintf("%d tool calls made",
                                        private$n_tool_calls))
       }
-      if (!is.null(private$t_first)) {
-        el <- as.numeric(difftime(Sys.time(), private$t_first, units = "secs"))
-        if (el >= b$max_seconds) fail("max_seconds", sprintf("%.1f s elapsed", el))
-      }
+      private$check_time()
+    },
+
+    timed_config = function(cfg) {
+      if (is.finite(self$budget$max_seconds)) attr(cfg, "before_send") <- private$check_time
+      cfg
+    },
+
+    check_time = function() {
+      el <- if (is.null(private$t_first)) 0 else
+        as.numeric(difftime(Sys.time(), private$t_first, units = "secs"))
+      if (el >= self$budget$max_seconds)
+        private$budget_fail("max_seconds", sprintf("%.1f s elapsed", el))
       invisible(NULL)
     }
   )
@@ -784,46 +748,35 @@ Agent <- R6::R6Class(
 
 #' Create an agent
 #'
-#' An agent is a persona plus a model: it remembers its conversation (see
-#' [memory]), can call R functions you expose as tools (via
-#' `LLMR::llm_tool()`), and refuses further calls when its [budget()] runs out. Use
-#' `agent$chat()` for a stateful conversation, `agent$reply()` for an exchange
-#' that leaves memory unchanged, `agent$ask_structured()` for
-#' schema-shaped answers, and pass agents to [conversation()], [debate()],
-#' [focus_group()], [interview()], or [deliberate()] for multi-agent work.
+#' An agent answers questions with a model you choose. Give it a role
+#' with `persona` and use `$chat()` to carry on a conversation. `$reply()`
+#' leaves chat memory unchanged. `$ask_structured()` requests a JSON reply
+#' and returns a list or `NULL` if parsing fails.
 #'
-#' Two design decisions worth knowing:
-#'
-#' - **Failures are errors, not replies.** If a call fails, the typed LLMR
-#'   condition propagates; nothing is written into memory, so an API hiccup
-#'   is never stored as something the model said.
-#' - **Budgets are checked at every call boundary.** Call and tool-call limits
-#'   stop the next round. The token limit stops the next round once recorded
-#'   use reaches it; one response can cross that threshold.
-#'
-#' A reply that arrives but whose call record cannot be built is kept: the
-#' agent warns and records the exchange as an event with status
-#' `"unrecorded"`, with the reason in its note. `agent$usage()` sums the token
-#' counts providers reported and counts, in `n_unknown_usage`, the calls whose
-#' usage was not reported; see [Agent] for its columns.
+#' Each model round counts toward the [budget()], including rounds in a
+#' tool loop. A failed call raises an error and records the error class
+#' in an event's `note`. Failed calls stay out of chat memory.
+#' If a reply arrives but its call record cannot be built, the agent
+#' warns and records an event with status `"unrecorded"`.
 #'
 #' @param name Display name (used in transcripts).
 #' @param config An `LLMR::llm_config()` for a generative model.
-#' @param persona Optional system prompt: who this agent is, what it wants,
-#'   how it speaks. For social-science personas, write it like a character
-#'   brief: background, dispositions, speech style. A [persona_frame()] is
-#'   accepted too.
-#' @param tools A `LLMR::llm_tool()` or list of them. Tool calls the model
-#'   makes are executed automatically and fed back until it answers. A call
-#'   whose arguments are not a JSON object, or that comes from a reply cut off
-#'   by the output-token limit, is not run: the model receives an error result
-#'   and can call the tool again, and the call is recorded with status
-#'   `"refused"` without counting toward `max_tool_calls`.
-#' @param memory A [memory] object; default keeps the last 40 messages.
-#' @param budget A [budget()]; default unlimited.
-#' @param guardrails Optional [guardrails()] to check the agent's inputs,
-#'   outputs, and tool calls. A blocked check raises `llmragent_guardrail_block`
-#'   and is recorded as an event; default `NULL` means no guardrails.
+#' @param persona A string describing the agent's role, a [persona_frame()]
+#'   or `NULL` for no role. The agent uses the string or the frame's `text`
+#'   field as its system message. A system message you supply to `$reply()`
+#'   or `$ask_structured()` takes precedence.
+#' @param tools A tool or list of tools from [agent_tool()] or
+#'   [LLMR::llm_tool()]. A tool with `requires_approval = TRUE` pauses
+#'   the run before execution. See [approve_tool_call()] and [resume_run()].
+#'   A human denial has status `"denied"` and counts toward the tool budget.
+#'   The agent refuses tool calls in a reply cut short by the output limit.
+#'   It also refuses calls when it cannot read the arguments as a JSON
+#'   object or R would lose numeric precision. These calls have status
+#'   `"refused"` and do not count toward the tool budget.
+#' @param memory A [memory] policy. The default supplies the last 40 messages.
+#' @param budget Limits from [budget()]. Defaults to unlimited.
+#' @param guardrails Checks from [guardrails()]. A block raises
+#'   `llmragent_guardrail_block` and leaves a record in the event table.
 #' @param quiet If TRUE, `chat()` does not echo replies to the console.
 #' @return An [Agent] (R6) object.
 #' @examples
@@ -834,9 +787,9 @@ Agent <- R6::R6Class(
 #' ada$usage()
 #'
 #' \dontrun{
-#' ada$chat("In one sentence: what is overfitting?")
-#' ada$chat("And how would you detect it?")   # remembers the thread
-#' ada$chat("Walk me through cross-validation.", stream = TRUE)  # live tokens
+#' ada$chat("What is overfitting? Answer in one sentence.")
+#' ada$chat("And how would you detect it?")
+#' ada$chat("Walk me through cross-validation.", stream = TRUE)
 #' ada$usage()
 #' }
 #' @seealso [budget()], [memory], [agent_as_tool()], [agent_pipeline()],
@@ -853,16 +806,4 @@ agent <- function(name, config, persona = NULL, tools = list(),
 # Normalize absent counts before storing spans or comparing recorded totals.
 .usage_count <- function(x) {
   if (length(x) != 1L || is.na(x)) NA_integer_ else as.integer(x)
-}
-
-# The number of a tool loop's model calls whose usage was not reported. LLMR's
-# call_llm_tools() and the native loop both record it. A loop record without
-# it (an approval checkpoint saved by an earlier version) can still answer for
-# zero or one model call; for more, the count is unknown.
-.loop_unknown_usage <- function(loop) {
-  if (!is.null(loop$n_unknown_usage)) return(as.integer(loop$n_unknown_usage))
-  n <- loop$model_calls %||% 0L
-  if (n == 0L) return(0L)
-  if (n == 1L) return(as.integer(is.na(.usage_count(loop$sent)) || is.na(.usage_count(loop$rec))))
-  NA_integer_
 }

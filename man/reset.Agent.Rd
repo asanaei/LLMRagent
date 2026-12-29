@@ -15,10 +15,9 @@
 The agent, invisibly.
 }
 \description{
-\code{LLMR::reset(agent)} delegates to the agent's own \code{agent$reset()} method, so
-the two agree: both clear the agent's conversation memory, returning the
-agent invisibly. Use it to reuse one configured agent across independent
-trials without leaking state between them.
+\code{reset(a)} calls \code{a$reset()}. It clears chat memory and keeps the
+agent's identity, its record of past calls and its budget counters. Build separate agents
+for independent trials.
 }
 \examples{
 \dontrun{

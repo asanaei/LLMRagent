@@ -2,7 +2,7 @@
 % Please edit documentation in R/robustness.R
 \name{agent_robustness}
 \alias{agent_robustness}
-\title{Run a robustness battery}
+\title{Check how much a result changes across settings}
 \usage{
 agent_robustness(
   run_fn,
@@ -18,71 +18,89 @@ agent_robustness(
 )
 }
 \arguments{
-\item{run_fn}{The procedure, \verb{function(cond, rep[, perturb])}, returning a
-result whose stability is assessed via \code{measure}.}
+\item{run_fn}{A function \verb{function(cond, rep[, perturb])} that returns a
+result to assess with \code{measure}.}
 
-\item{design}{Optional baseline conditions (a data frame); one empty
-condition if \code{NULL}.}
+\item{design}{A data frame of baseline conditions. The default uses
+one empty condition.}
 
-\item{reps}{Replications per cell.}
+\item{reps}{Number of replications for each design row and combination
+of settings.}
 
-\item{vary}{A named list of axes: bare level vectors or axis specs from
-\code{\link[=vary_models]{vary_models()}} and related helpers.}
+\item{vary}{A named list of vectors or settings from \code{\link[=vary_models]{vary_models()}}
+and related helpers. Use the names \code{model}, \code{temperature}, \code{prompt},
+\code{persona} or \code{option_order} for the corresponding changes.}
 
-\item{measure}{A function \code{result -> scalar} (or a field name) producing the
-quantity whose stability is assessed. If \code{NULL}, the result is used when it
-is already scalar.}
+\item{measure}{A function \code{result -> scalar} that produces the quantity
+to assess, or a field name. If \code{NULL}, the result is used when it is
+already scalar.}
 
-\item{baseline}{Which level of each axis is the reference (\code{"first"}).}
+\item{baseline}{The default \code{"first"} uses the first level of each
+setting. Any other value serves as the reference for every setting.}
 
-\item{config}{A base config (used to build \code{perturb$config}).}
+\item{config}{The base model configuration for \code{perturb$config}.}
 
 \item{parallel}{Passed to \code{\link[=agent_experiment]{agent_experiment()}}.}
 
 \item{quiet}{Passed to \code{\link[=agent_experiment]{agent_experiment()}}.}
 
-\item{...}{Passed to \code{\link[=agent_experiment]{agent_experiment()}}.}
+\item{...}{Reserved. Leave empty.}
 }
 \value{
-An object of class \code{agent_robustness}: a list with \code{cells} (the full
-perturbed design with \code{measure_value} and \code{measure_error}), \code{by_axis} (one
-row per axis-level with \code{instability}, \code{dispersion}, \code{agreement_alpha},
+An \code{agent_robustness} list with \code{cells} (the full design with
+changes, \code{measure_value} and \code{measure_error}), \code{by_axis} (one row per
+level of each setting with \code{instability}, \code{dispersion}, \code{agreement_alpha},
 \code{failure_rate}, \code{flips_vs_baseline}, \code{delta_mean}), and \code{overall} (a
-\code{fragile} flag). A cell counts as failed when its run raised an error or
-when \code{measure} raised an error or returned anything other than one non-\code{NA}
-value; failed cells are counted in \code{failure_rate} and excluded from the
-other statistics. Agreement pairs replicate r at one level with replicate r
-at another, so every replicate is used. When no cell could be measured,
-\code{dispersion}, \code{max_instability}, and \code{fragile} are \code{NA}.
+\code{fragile} flag). A cell fails if its run or \code{measure} raises an error, or
+if \code{measure} returns anything other than one non-\code{NA} value. Failed cells
+count toward \code{failure_rate}. Only measured cells enter the comparisons.
+Agreement pairs replicate r at one level with replicate r at another
+within the same condition. When no cell can be measured, \code{dispersion},
+\code{max_instability}, and \code{fragile} are \code{NA}.
+The function uses numeric summaries only when every measured value
+converts to a number. Otherwise it treats the values as categories.
+The function checks whether LLMR recorded a dropped setting in calls
+made with \code{perturb$config}. Without a base configuration, it checks
+an \code{llmr_response} returned by \code{run_fn}. A recorded omission of a
+varied value sets \code{axis_status} to \code{"not applied"} for that setting.
+The function warns and leaves its comparisons missing. A missing
+status means it found no recorded omission. The \code{axes} list gives
+the levels.
+Instability is the share of measured values that differ from the most
+common value at the baseline. The result is \code{fragile} when the largest
+share exceeds 0.1.
 }
 \description{
-Runs a procedure across the cross-product of perturbation axes and reports,
-by axis, how much the result moves. The procedure is your \code{run_fn}; the
-perturbations reach it through an optional third argument, \code{perturb}, so you
-write the procedure once and the battery varies its inputs.
+\code{\link[=agent_robustness]{agent_robustness()}} runs every combination of the values in \code{vary}
+for each row of \code{design}. Each replication makes one cell in the
+results. The function compares outcomes across levels of each setting.
 }
 \details{
-\code{run_fn} may be \verb{function(cond, rep)} (the existing \code{\link[=agent_experiment]{agent_experiment()}}
-contract) or \verb{function(cond, rep, perturb)}. \code{perturb} is a list with
-\code{config} (the base config with this cell's \code{model}/\code{temperature} applied),
-\code{persona(x)} (apply this cell's persona variant to a base persona), \code{prompt(x)}
-(apply this cell's prompt variant), and \code{reorder(options)} (apply this cell's
-option permutation). A two-argument \code{run_fn} still runs; then only the
-\code{model}/\code{temperature} axes affect the run.
+A two-argument \code{run_fn(cond, rep)} must apply the values in \code{cond}
+itself. If you supply a base configuration, \code{perturb$config} gives the cell's
+model and temperature. The third argument, \code{perturb}, also supplies
+functions to change the text and option order. Call \code{perturb$persona(x)}
+for the persona, \code{perturb$prompt(x)} for the question or
+\code{perturb$reorder(options)} for the choices.
 }
 \examples{
 \dontrun{
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 batt <- agent_robustness(
   run_fn = function(cond, rep, perturb) {
-    a <- agent("S", perturb$config, persona = perturb$persona("A cautious voter."))
-    a$reply(perturb$prompt("Do you support the policy? yes/no."))
+    a <- agent("Voter", perturb$config, persona = "A regular bus rider.")
+    a$reply("Should the city lower bus fares? Answer yes or no.")
   },
-  vary = list(temperature = c(0, 1), model = c("openai/gpt-oss-20b")),
+  vary = list(temperature = c(0.2, 0.9)),
+  config = cfg,
+  reps = 3,
   measure = function(r) tolower(trimws(r))
 )
+
 batt$by_axis
 }
 }
 \seealso{
-\code{\link[=agent_experiment]{agent_experiment()}}, \code{\link[LLMR:llm_replicate]{LLMR::llm_replicate()}}, \code{\link[LLMR:llm_agreement]{LLMR::llm_agreement()}}
+\code{\link[=agent_experiment]{agent_experiment()}}, \code{\link[LLMR:llm_replicate]{LLMR::llm_replicate()}},
+\code{\link[LLMR:llm_agreement]{LLMR::llm_agreement()}}
 }

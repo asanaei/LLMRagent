@@ -20,25 +20,26 @@ agent(
 
 \item{config}{An \code{LLMR::llm_config()} for a generative model.}
 
-\item{persona}{Optional system prompt: who this agent is, what it wants,
-how it speaks. For social-science personas, write it like a character
-brief: background, dispositions, speech style. A \code{\link[=persona_frame]{persona_frame()}} is
-accepted too.}
+\item{persona}{A string describing the agent's role, a \code{\link[=persona_frame]{persona_frame()}}
+or \code{NULL} for no role. The agent uses the string or the frame's \code{text}
+field as its system message. A system message you supply to \verb{$reply()}
+or \verb{$ask_structured()} takes precedence.}
 
-\item{tools}{A \code{LLMR::llm_tool()} or list of them. Tool calls the model
-makes are executed automatically and fed back until it answers. A call
-whose arguments are not a JSON object, or that comes from a reply cut off
-by the output-token limit, is not run: the model receives an error result
-and can call the tool again, and the call is recorded with status
-\code{"refused"} without counting toward \code{max_tool_calls}.}
+\item{tools}{A tool or list of tools from \code{\link[=agent_tool]{agent_tool()}} or
+\code{\link[LLMR:llm_tool]{LLMR::llm_tool()}}. A tool with \code{requires_approval = TRUE} pauses
+the run before execution. See \code{\link[=approve_tool_call]{approve_tool_call()}} and \code{\link[=resume_run]{resume_run()}}.
+A human denial has status \code{"denied"} and counts toward the tool budget.
+The agent refuses tool calls in a reply cut short by the output limit.
+It also refuses calls when it cannot read the arguments as a JSON
+object or R would lose numeric precision. These calls have status
+\code{"refused"} and do not count toward the tool budget.}
 
-\item{memory}{A \link{memory} object; default keeps the last 40 messages.}
+\item{memory}{A \link{memory} policy. The default supplies the last 40 messages.}
 
-\item{budget}{A \code{\link[=budget]{budget()}}; default unlimited.}
+\item{budget}{Limits from \code{\link[=budget]{budget()}}. Defaults to unlimited.}
 
-\item{guardrails}{Optional \code{\link[=guardrails]{guardrails()}} to check the agent's inputs,
-outputs, and tool calls. A blocked check raises \code{llmragent_guardrail_block}
-and is recorded as an event; default \code{NULL} means no guardrails.}
+\item{guardrails}{Checks from \code{\link[=guardrails]{guardrails()}}. A block raises
+\code{llmragent_guardrail_block} and leaves a record in the event table.}
 
 \item{quiet}{If TRUE, \code{chat()} does not echo replies to the console.}
 }
@@ -46,30 +47,17 @@ and is recorded as an event; default \code{NULL} means no guardrails.}
 An \link{Agent} (R6) object.
 }
 \description{
-An agent is a persona plus a model: it remembers its conversation (see
-\link{memory}), can call R functions you expose as tools (via
-\code{LLMR::llm_tool()}), and refuses further calls when its \code{\link[=budget]{budget()}} runs out. Use
-\code{agent$chat()} for a stateful conversation, \code{agent$reply()} for an exchange
-that leaves memory unchanged, \code{agent$ask_structured()} for
-schema-shaped answers, and pass agents to \code{\link[=conversation]{conversation()}}, \code{\link[=debate]{debate()}},
-\code{\link[=focus_group]{focus_group()}}, \code{\link[=interview]{interview()}}, or \code{\link[=deliberate]{deliberate()}} for multi-agent work.
+An agent answers questions with a model you choose. Give it a role
+with \code{persona} and use \verb{$chat()} to carry on a conversation. \verb{$reply()}
+leaves chat memory unchanged. \verb{$ask_structured()} requests a JSON reply
+and returns a list or \code{NULL} if parsing fails.
 }
 \details{
-Two design decisions worth knowing:
-\itemize{
-\item \strong{Failures are errors, not replies.} If a call fails, the typed LLMR
-condition propagates; nothing is written into memory, so an API hiccup
-is never stored as something the model said.
-\item \strong{Budgets are checked at every call boundary.} Call and tool-call limits
-stop the next round. The token limit stops the next round once recorded
-use reaches it; one response can cross that threshold.
-}
-
-A reply that arrives but whose call record cannot be built is kept: the
-agent warns and records the exchange as an event with status
-\code{"unrecorded"}, with the reason in its note. \code{agent$usage()} sums the token
-counts providers reported and counts, in \code{n_unknown_usage}, the calls whose
-usage was not reported; see \link{Agent} for its columns.
+Each model round counts toward the \code{\link[=budget]{budget()}}, including rounds in a
+tool loop. A failed call raises an error and records the error class
+in an event's \code{note}. Failed calls stay out of chat memory.
+If a reply arrives but its call record cannot be built, the agent
+warns and records an event with status \code{"unrecorded"}.
 }
 \examples{
 cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.7)
@@ -79,9 +67,9 @@ ada
 ada$usage()
 
 \dontrun{
-ada$chat("In one sentence: what is overfitting?")
-ada$chat("And how would you detect it?")   # remembers the thread
-ada$chat("Walk me through cross-validation.", stream = TRUE)  # live tokens
+ada$chat("What is overfitting? Answer in one sentence.")
+ada$chat("And how would you detect it?")
+ada$chat("Walk me through cross-validation.", stream = TRUE)
 ada$usage()
 }
 }

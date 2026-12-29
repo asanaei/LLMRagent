@@ -2,7 +2,7 @@
 % Please edit documentation in R/agent.R
 \name{budget}
 \alias{budget}
-\title{Spending and effort limits for an agent}
+\title{Set an agent's budget}
 \usage{
 budget(
   max_calls = Inf,
@@ -12,33 +12,33 @@ budget(
 )
 }
 \arguments{
-\item{max_calls}{Maximum number of model calls, counting chat exchanges,
-memory compactions, and retrieval-memory embedding operations.}
+\item{max_calls}{Maximum number of model rounds, including failed calls.
+The agent also counts calls to summarize older messages with
+\code{\link[=memory_summary]{memory_summary()}}. It counts each call \code{\link[=memory_recall]{memory_recall()}} makes to
+turn text into numeric vectors for finding similar messages.}
 
-\item{max_tokens}{Stop before the next model call once recorded sent and
-received tokens reach this value.}
+\item{max_tokens}{Stop before the next model round when the provider's
+reported totals reach this value. Totals can include thinking tokens.
+If a total is missing, the agent adds the reported input and output counts.}
 
-\item{max_tool_calls}{Maximum executed tool invocations.}
+\item{max_tool_calls}{Maximum tool calls, including denials and failures.}
 
-\item{max_seconds}{Wall-clock ceiling, measured from the agent's first call.}
+\item{max_seconds}{Wall-clock limit from the agent's first call. Approval
+pauses and retry waits count. The agent checks the deadline before each
+request, including retries. A request in progress can finish after it.}
 }
 \value{
 An object of class \code{agent_budget}.
 }
 \description{
-Call, tool-call, and elapsed-time limits are checked before every model
-round. When one is exhausted, the agent raises a condition of class
-\code{llmragent_budget_error} without making the next call. \code{max_tokens} is a
-recorded-use gate: the agent stops before the next call once recorded usage
-reaches the limit, but one response can take the total past it because the
-response's token count is not known in advance.
+The agent checks its limits before each model round. When it reaches
+a limit, it raises \code{llmragent_budget_error} without making the next call.
+A single reply can take the token total past the limit.
 }
 \details{
-A call whose usage the provider did not report adds nothing to the recorded
-total. Once an agent with a finite \code{max_tokens} has made such a call, each
-check warns that the limit is compared with recorded tokens only.
-\code{\link[=save_agent]{save_agent()}} keeps the counters, so a budget stays binding across
-sessions; the elapsed-time limit restarts when the agent is loaded.
+The agent compares a finite \code{max_tokens} limit with recorded usage only
+and warns if any counts are missing. \code{\link[=save_agent]{save_agent()}} keeps the counters.
+Loading the agent restarts the elapsed time limit.
 }
 \examples{
 b <- budget(max_calls = 10, max_tokens = 50000)

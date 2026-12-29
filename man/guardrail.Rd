@@ -14,29 +14,27 @@ guardrail(
 \arguments{
 \item{name}{A short label for the guardrail (appears in events).}
 
-\item{check}{A function \verb{(payload, context) -> TRUE | reason}. \code{payload} is
-the text (input/output) or a \code{list(name=, arguments=, result=)} (tool).
-\code{context} is a small list with \code{stage}, \code{agent}, and \code{phase} (\code{"pre"} or
-\code{"post"} for tools). Return \code{TRUE} to pass, or a non-empty character reason
-to fail.}
+\item{check}{A function of \code{payload} and \code{context}. Return \code{TRUE} to pass
+or a reason as text to fail. Input and output checks receive text.
+Tool checks receive a list with \code{name}, \code{arguments} and \code{result}.
+The context gives the agent name and stage. For tools it also gives
+the phase. In \code{"pre"}, arguments are a list and the result is \code{NULL}.
+In \code{"post"}, arguments are JSON text and the result is available.}
 
-\item{on_fail}{What to do on failure: \code{"block"} (raise
-\code{llmragent_guardrail_block} and stop), \code{"warn"} (warn and continue), or
-\code{"flag"} (record only). Default \code{"block"}.}
+\item{on_fail}{The default \code{"block"} stops the run with
+\code{llmragent_guardrail_block}. Use \code{"warn"} to continue with a warning
+or \code{"flag"} to record the result without a warning.}
 
-\item{stage}{Which boundary: \code{"input"}, \code{"output"}, or \code{"tool"}.}
+\item{stage}{Choose \code{"input"}, \code{"output"} or \code{"tool"}.}
 }
 \value{
 An object of class \code{agent_guardrail}.
 }
 \description{
-A guardrail is a named check run at one boundary of an agent: its input (the
-user text), its output (the model's reply), or a tool call (a tool's name and
-arguments before it runs, or its result after). The check returns \code{TRUE} to
-pass, or a short reason string to fail. On failure the guardrail either
-blocks (raises a typed condition and records the event), warns, or merely
-flags; in every case the decision is recorded as an event, so a blocked input
-is analyzable rather than invisible.
+A guardrail checks user text, a model reply or a tool call. The
+agent records the decision even when the check stops the run.
+A tool check can prevent an action before it runs. A later check
+can inspect the result but cannot undo the action.
 }
 \examples{
 no_pii <- guardrail(

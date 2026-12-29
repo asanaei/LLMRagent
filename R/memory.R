@@ -1,4 +1,3 @@
-# memory.R --------------------------------------------------------------------
 # Pluggable agent memory. Three implementations share one contract:
 #   $add(role, content)         append a message
 #   $get(query = NULL)          messages to place in the next context window
@@ -18,8 +17,8 @@ MemoryBase <- R6::R6Class(
     # @param role "user", "assistant", or "system".
     # @param content Character scalar.
     add = function(role, content) {
-      private$msgs[[length(private$msgs) + 1L]] <-
-        list(role = as.character(role)[1], content = as.character(content)[1])
+      msg <- list(role = as.character(role)[1], content = as.character(content)[1])
+      private$msgs[[length(private$msgs) + 1L]] <- msg
       invisible(self)
     },
     # @description Messages to include in the next context window.
@@ -31,7 +30,10 @@ MemoryBase <- R6::R6Class(
     # @param config An LLMR config used for summarization.
     compact = function(config) invisible(self),
     # @description Remove all messages.
-    clear = function() { private$msgs <- list(); invisible(self) },
+    clear = function() {
+      private$msgs <- list()
+      invisible(self)
+    },
     # @description Number of stored messages.
     size = function() length(private$msgs),
     # @description Serializable state (for save_agent()).
@@ -41,8 +43,7 @@ MemoryBase <- R6::R6Class(
   ),
   private = list(
     msgs = list(),
-    params = function() list(),
-    restore_msgs = function(msgs) { private$msgs <- msgs; invisible(self) }
+    params = function() list()
   )
 )
 
@@ -93,8 +94,10 @@ MemorySummary <- R6::R6Class(
       dialogue <- paste(
         vapply(old, function(m) paste0(m$role, ": ", m$content), character(1)),
         collapse = "\n")
+      cfg <- private$cfg %||% config
+      attr(cfg, "before_send") <- attr(config, "before_send")
       resp <- LLMR::call_llm_robust(
-        private$cfg %||% config,
+        cfg,
         c(system = paste(
             "Summarize the following conversation faithfully and compactly.",
             "Keep named entities, decisions, numbers, and open questions.",
@@ -130,6 +133,8 @@ MemoryRecall <- R6::R6Class(
       private$keep_recent <- max(0L, as.integer(keep_recent))
       private$k <- max(0L, as.integer(k))
     },
+    # The embedding config is needed for inspection but stays out of saved state.
+    .embed_config = function() private$embed_config,
     # An owning agent installs its accounted embedding path here so retrieval
     # embedding operations pass its budget and land in its trace; standalone
     # memory objects embed directly.
@@ -167,9 +172,7 @@ MemoryRecall <- R6::R6Class(
       if (!n || private$keep_recent <= 0L) return(list())
       private$msgs[max(1L, n - private$keep_recent + 1L):n]
     },
-    # Clearing the messages must clear their embeddings too: the cache is
-    # indexed by message position, so keeping it would rank stale embeddings
-    # of deleted messages against the new conversation after agent$reset().
+    # The embedding cache uses message positions. Clear it when clearing messages.
     clear = function() {
       private$emb <- NULL
       super$clear()
@@ -210,44 +213,45 @@ MemoryRecall <- R6::R6Class(
 
 #' Agent memory policies
 #'
-#' An agent's memory decides which past messages enter the next context
-#' window. Three policies ship with the package; all are drop-in:
+#' An agent uses its memory to choose messages for the next `$chat()` call.
+#' `$reply()` and `$ask_structured()` skip memory.
 #'
-#' - `memory_buffer(keep)`: the last `keep` messages, verbatim. Simple,
-#'   predictable, and right for most short-lived agents.
-#' - `memory_summary(threshold_chars, keep_last, config)`: unbounded
-#'   conversations. When stored text exceeds the threshold, the agent
-#'   automatically condenses everything but the most recent messages into one
-#'   summary note before its next request, so context stays small without
-#'   forgetting decisions. By default the agent's own model writes the
-#'   summary; pass `config` to bill compaction to a cheaper model instead.
-#' - `memory_recall(embed_config, keep_recent, k)`: long-horizon recall. Older
-#'   messages are embedded (via LLMR); at each turn the `k` most similar to
-#'   the current input are injected alongside the recent tail. Attached to an
-#'   agent, each embedding operation counts toward the agent's `max_calls`
-#'   budget and appears in its trace as an `embed` event.
+#' `memory_buffer()` supplies the most recent messages. `memory_summary()`
+#' asks a model to summarize older messages before the next chat when
+#' all stored text together exceeds `threshold_chars`.
+#' The summary replaces the older messages and can omit details.
 #'
-#' @param keep,keep_last,keep_recent,k,threshold_chars Policy sizes; see above.
-#' @param config Optional `LLMR::llm_config()` used only for compaction
-#'   summaries; NULL (default) summarizes with the agent's own model.
-#' @param embed_config An LLMR embedding config (e.g.
-#'   `llm_config("gemini", "gemini-embedding-001", embedding = TRUE)`).
+#' `memory_recall()` adds up to `k` older messages to the recent ones.
+#' An embedding model turns text into numeric vectors called embeddings.
+#' The agent ranks older messages by how closely their vectors match the
+#' question's vector. Each call to [LLMR::get_batched_embeddings()] counts
+#' toward the agent's [budget()] and appears as an `embed` event.
+#' A local embedding model keeps that calculation on your computer.
+#' The chat model still receives the selected messages.
+#'
+#' @param keep Number of recent messages to supply. The minimum is two and
+#'   the default is 40.
+#' @param threshold_chars Summarize when stored text exceeds this many characters.
+#' @param keep_last Number of recent messages to leave out of the summary.
+#'   The minimum is two. The agent skips summarizing when no older messages remain.
+#' @param config Optional [LLMR::llm_config()] for the summary. By default
+#'   the agent uses its own model.
+#' @param embed_config An embedding configuration from [LLMR::llm_config()].
+#'   Set `embedding = TRUE` if the model name lacks the word "embedding".
+#'   LLMR asks before downloading a local model at an interactive console.
+#'   For scripts, install the model first with [LLMR::llm_local_install()].
+#' @param keep_recent Number of recent messages to include in every chat.
+#' @param k Maximum number of older messages to retrieve.
 #' @return A memory object to pass as `agent(memory = ...)`.
 #' @examples
 #' m <- memory_buffer(keep = 10)
 #' m$add("user", "hello")$add("assistant", "hi")
 #' length(m$get())
 #'
-#' cfg   <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
-#' cheap <- LLMR::llm_config("groq", "llama-3.1-8b-instant")
+#' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+#' scribe <- agent("Scribe", cfg, memory = memory_summary(threshold_chars = 8000))
 #'
-#' # an agent that summarizes its own past with the cheap model
-#' scribe <- agent("Scribe", cfg,
-#'                 memory = memory_summary(threshold_chars = 8000,
-#'                                         config = cheap))
-#'
-#' # an agent that recalls relevant old exchanges by embedding similarity
-#' emb <- LLMR::llm_config("gemini", "gemini-embedding-001", embedding = TRUE)
+#' emb <- LLMR::llm_config("llamacpp", "bge-m3", embedding = TRUE)
 #' sage <- agent("Sage", cfg, memory = memory_recall(emb, k = 4))
 #' @name memory
 NULL

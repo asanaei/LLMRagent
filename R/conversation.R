@@ -1,60 +1,51 @@
-# conversation.R ---------------------------------------------------------------
-# Multi-agent conversations over one shared, speaker-attributed transcript.
-# Every participant sees the same rendered dialogue each turn (no
-# last-message-only relay), and the transcript is the unit of analysis: a
-# tidy tibble with one row per utterance.
+# Participants share a transcript, with one row per utterance.
 
 #' Run a multi-agent conversation
 #'
-#' Agents talk over a shared transcript. At each turn the next speaker (chosen
-#' by `turn_policy`) receives the full dialogue so far, attributed by name,
-#' plus an instruction to answer in character; the reply is appended and the
-#' next turn begins. The conversation ends after `max_turns` utterances or
-#' when `stop_when(transcript)` returns `TRUE`.
+#' Each speaker receives the discussion so far, and each reply is added
+#' to the transcript. The discussion ends at `max_turns` or when
+#' `stop_when(transcript)` returns `TRUE`.
 #'
-#' Turn policies:
-#' - `"round_robin"`: agents speak in the order given, repeatedly.
-#' - `"random"`: a random speaker each turn, never the same agent twice in a
-#'   row. Set a seed first (e.g. `set.seed(110)`) for a reproducible order.
-#' - `"moderator"`: after each utterance the `moderator` agent chooses who
-#'   speaks next (a structured one-token decision), which lets the moderator
-#'   shape the turn order at the cost of one extra model call per turn.
+#' By default, agents speak in list order. With `turn_policy = "random"`
+#' the function samples a speaker other than the last one. Set a seed
+#' before the call to reproduce the order.
 #'
-#' Replies are stateless ([Agent]'s `reply()`): the shared transcript is the
-#' single source of truth, so the same agents can be reused across
-#' conversations without cross-contamination.
+#' With `turn_policy = "moderator"` the moderator chooses the speaker
+#' before each turn, including the first. Each choice adds one model call.
+#' If the reply fails to name an eligible speaker, the function draws
+#' one at random, warns and records a `fallback` event with status
+#' `random_speaker`. Use the event table from [as_agent_run()] to see it.
 #'
-#' @param agents A list of [Agent] objects (names must be unique).
-#' @param topic What the conversation is about; included in every speaker's
-#'   instructions.
+#' Speakers use `$reply()`, so their chat memory stays separate from the
+#' discussion. Their budget counters still accumulate across runs.
+#'
+#' @param agents A list of at least two [Agent] objects with distinct names.
+#' @param topic Topic each speaker receives.
 #' @param opening Optional opening statement placed on the transcript before
 #'   the first turn (attributed to `opening_by`).
 #' @param opening_by Name to attribute the opening to. Default "Facilitator".
 #' @param turn_policy One of `"round_robin"`, `"random"`, `"moderator"`.
-#' @param moderator An [Agent]; required for the moderator policy.
-#' @param max_turns Total number of utterances to collect.
-#' @param stop_when Optional `function(transcript_tibble) -> logical`; checked
-#'   after every utterance.
-#' @param instruction Extra instruction appended to every speaker's system
-#'   message (e.g. "Answer in at most three sentences.").
-#' @param msg_mode Message construction for this run: `"roleflip"` (default) or
-#'   `"flat"`. `NULL` (the default) uses `getOption("LLMRagent.msg_mode")`, else
-#'   `"roleflip"`. An explicit value overrides the global option for this call
-#'   only. See the Message construction section.
+#' @param moderator An [Agent] that chooses speakers for the moderator policy.
+#' @param max_turns Maximum number of replies. The opening statement
+#'   appears as turn zero and does not count toward this limit.
+#' @param stop_when Optional function of the transcript. The discussion
+#'   ends if it returns `TRUE` after a turn.
+#' @param instruction Text to add to each speaker's system message.
+#' @param msg_mode Use `"roleflip"` or `"flat"`. The default, `NULL`,
+#'   uses `getOption("LLMRagent.msg_mode")` or `"roleflip"` if unset.
+#'   An explicit value applies only to this run.
 #' @param quiet If FALSE (default), utterances print as they arrive.
 #' @param ... Passed to each agent's underlying LLMR call.
 #' @section Message construction:
-#' By default each speaker sees the conversation role-flipped: its own prior
-#' turns are `assistant` messages and every other speaker's are labeled `user`
-#' messages (via `LLMR::transcript_as_messages()`), which marks what the model
-#' already said and reduces self-repetition.
-#' `msg_mode = "flat"` (or `options(LLMRagent.msg_mode = "flat")`) reverts to the
-#' legacy construction that pastes the whole attributed transcript into one
-#' `user` message -- useful for reproducing pre-0.7.x runs. The same control
-#' applies to the presets [debate()], [focus_group()], [interview()], and
-#' [deliberate()].
-#' @return An object of class `agent_conversation`: a list with `transcript`
-#'   (tibble: `turn`, `speaker`, `text`), `topic`, and `agents` (names).
+#' By default, each speaker's own turns appear as `assistant` messages
+#' and other speakers' turns as labeled `user` messages. With
+#' `msg_mode = "flat"`, one user message contains the entire transcript.
+#' The same setting applies to [debate()], [focus_group()], [interview()]
+#' and [deliberate()].
+#'
+#' @return An `agent_conversation` list with `transcript`, `topic`,
+#'   `agents` (names) and `provenance`. The transcript has columns
+#'   `turn`, `speaker` and `text`.
 #' @examples
 #' \dontrun{
 #' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.8)
@@ -97,15 +88,14 @@ conversation <- function(agents, topic,
     stop("The moderator policy needs `moderator = agent(...)`.", call. = FALSE)
   }
 
-  # Open a run so every participant's spans are stamped with one run id; the
-  # moderator (if any) participates too. Closed before returning.
+  # The moderator shares the run ID with the participants.
   run_agents <- if (inherits(moderator, "Agent")) c(unname(agents), list(moderator)) else unname(agents)
   rc <- .run_open("conversation",
                   design = list(topic = topic, turn_policy = turn_policy,
                                 max_turns = max_turns, agents = nms,
                                 instruction = instruction),
                   agents = run_agents)
-  on.exit(for (a in run_agents) a$bind_run(NULL), add = TRUE)
+  on.exit(for (a in rc$agents) a$bind_run(NULL), add = TRUE)
 
   transcript <- tibble::tibble(turn = integer(0), speaker = character(0),
                                text = character(0))
@@ -127,7 +117,6 @@ conversation <- function(agents, topic,
       pool <- setdiff(nms, last_speaker)
       return(sample(pool, 1L))
     }
-    # moderator policy: a structured one-field choice
     choice <- moderator$ask_structured(
       paste0("You moderate a conversation on: ", topic,
              "\n\nDialogue so far:\n", .render_dialogue(transcript),
@@ -139,9 +128,12 @@ conversation <- function(agents, topic,
                                                           enum = as.list(nms))),
                     required = list("next_speaker")),
       ...)
-    cand <- choice$next_speaker %||% ""
-    if (!cand %in% nms || identical(cand, last_speaker)) {
-      cand <- sample(setdiff(nms, last_speaker), 1L)
+    cand <- choice[["next_speaker"]]
+    pool <- setdiff(nms, last_speaker)
+    if (!is.character(cand) || length(cand) != 1L || !cand %in% pool) {
+      cand <- sample(pool, 1L)
+      .record_fallback(rc, moderator, "random_speaker",
+        sprintf("The moderator did not choose an eligible speaker for turn %d. A random draw selected %s.", t, cand))
     }
     cand
   }

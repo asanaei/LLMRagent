@@ -1,96 +1,103 @@
 ---
-title: "A deliberation experiment: group composition and collective decisions"
+title: "Group composition and the four-day workweek"
 output: rmarkdown::html_vignette
 vignette: >
-  %\VignetteIndexEntry{A deliberation experiment: group composition and collective decisions}
+  %\VignetteIndexEntry{Group composition and the four-day workweek}
   %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r, include=FALSE}
-knitr::opts_chunk$set(
-  collapse = TRUE, comment = "#>",
-  eval = identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
-)
+```{r options, include=FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+live <- identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
 ```
 
-Agent-based simulation with language models can pose questions that are hard to
-randomize with human participants, at low cost and with full transcripts: does
-group composition change a collective decision? Here we run a small
-factorial deliberation study, the kind a class or a pilot grant could extend.
-The design is small: panels of three deliberate on a workplace proposal and then vote
-privately. We vary one factor, whether the panel contains a fiscal skeptic,
-and replicate each cell.
+Three agents discuss a four-day workweek and vote in private. Two roles
+stay fixed. The third panelist is either a finance director concerned
+about costs or a human resources generalist. The comparison tests the
+effect of changing the whole role description. It cannot isolate the
+effect of skepticism.
 
-A caution before the code: simulated agents are models of discourse, not of
-people. Results characterize the model under the personas given, a useful
-tool for theory development and instrument piloting, not a substitute for
-human subjects.
+## Set up the conditions
+
+`agent_experiment()` passes one row of the design as a named list and
+the replication number as `rep`. Building the agents inside `run_cell()`
+gives each panel its own memory and budget counters.
 
 ```{r design}
 library(LLMRagent)
 
-cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.9)
-
-base_personas <- c(
-  "An operations manager who values predictability. Plain speech.",
-  "A young engineer enthusiastic about flexible work. Optimistic."
-)
-skeptic  <- "A finance director fixated on costs and risks. Blunt."
-neutral  <- "An HR generalist who weighs evidence carefully. Even-keeled."
-
-design <- expand.grid(
-  composition = c("with_skeptic", "no_skeptic"),
-  stringsAsFactors = FALSE
-)
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+design <- data.frame(composition = c("finance", "hr"))
 
 run_cell <- function(cond, rep) {
-  third <- if (cond$composition == "with_skeptic") skeptic else neutral
+  third <- if (cond$composition == "finance") {
+    "A finance director concerned about costs."
+  } else {
+    "A human resources generalist who weighs the evidence."
+  }
   panel <- list(
-    agent("Morgan", cfg, persona = base_personas[1], quiet = TRUE),
-    agent("Sam",    cfg, persona = base_personas[2], quiet = TRUE),
-    agent("Ren",    cfg, persona = third, quiet = TRUE)
+    agent("Morgan", cfg, persona = "An operations manager who values predictability."),
+    agent("Sam", cfg, persona = "An engineer who values flexibility."),
+    agent("Ren", cfg, persona = third)
   )
   deliberate(
     panel,
-    proposal = "Adopt a four-day work week for a one-year pilot, full pay.",
+    proposal = "Adopt a four-day workweek at full pay for one year.",
     rounds = 2, quiet = TRUE
   )
 }
 ```
 
-Run the experiment (2 cells x 5 replications = 10 deliberations; with
-`LLMR::llm_log_enable()` on, every call is archived):
+## Record the replies
 
-```{r run}
-LLMR::llm_log_enable("deliberation_runs.jsonl")
-res <- agent_experiment(design, run_cell, reps = 5, quiet = TRUE)
-LLMR::llm_log_disable()
-res[, c("composition", "rep", "error", "duration")]
+Five replications per condition give ten panels. Each panel takes six
+discussion turns and three votes. A complete run makes 90 model calls
+before retries.
+
+```{r run, eval=live}
+previous <- LLMR::llm_log_enable("deliberations.jsonl", reuse = TRUE)
+res <- tryCatch(
+  agent_experiment(design, run_cell, reps = 5, quiet = TRUE),
+  finally = LLMR::llm_log_enable(previous)
+)
+as.data.frame(res)[, c("composition", "rep", "error", "duration")]
+diagnostics(res)
 ```
 
-Tidy the outcomes and compare:
+Keep the file private. It includes the messages and raw replies. Run
+the block again to read matching replies in order and send only missing
+calls. Use `reuse = "only"` to prevent requests to the provider. A missing
+reply then fails the cell.
 
-```{r analyze}
-votes <- do.call(rbind, lapply(seq_len(nrow(res)), function(i) {
-  d <- res$result[[i]]
-  if (is.null(d)) return(NULL)
-  cbind(composition = res$composition[i], rep = res$rep[i], d$votes)
-}))
+Enable reuse before the first run if you intend to resume. With reuse on,
+`parallel = TRUE` runs the cells in one process and keeps a separate random
+stream for each cell. Without reuse, workers write their calls to the log.
+The order of identical requests can differ across runs.
 
-# share of 'yes' votes by composition
-aggregate(I(vote == "yes") ~ composition, data = votes, FUN = mean)
+## Compare panel decisions
 
-# and the decisions
-decisions <- vapply(res$result, function(d)
-  if (is.null(d)) NA_character_ else d$decision, character(1))
-table(res$composition, decisions, useNA = "ifany")
+A failed cell has a message in `error` and a `NULL` result. The table
+keeps failures separate from ties and panels with no valid votes.
+
+```{r analyze, eval=live}
+outcome <- vapply(res$result, function(d) {
+  if (is.null(d)) return("failed")
+  if (sum(d$tally) == 0) return("no valid votes")
+  if (is.na(d$decision)) return("tie")
+  d$decision
+}, character(1))
+table(res$composition, outcome)
+
+completed <- which(is.na(res$error))
+if (length(completed)) {
+  panel <- res$result[[completed[1]]]
+  panel$transcript
+  panel$votes
+}
 ```
 
-Everything is inspectable: each `res$result[[i]]$transcript` is a tidy
-utterance-level frame (speaker, round, text) for content analysis, and the
-private votes carry one-sentence reasons. Natural extensions: vary the
-proposal framing as a second factor, replace the vote schema with a
-continuous support scale, score transcripts with `LLMR::llm_mutate()` for
-argument types, or re-run the same design across providers to check that a
-finding is not one model's idiosyncrasy.
+The transcript gives the turn number, round, speaker and text.
+The vote table records each voter's choice and reason. The panel is the
+unit of comparison because its members heard the same discussion.
+The decisions describe the model under these role descriptions.

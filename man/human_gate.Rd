@@ -7,22 +7,20 @@
 human_gate(x, prompt = NULL)
 }
 \arguments{
-\item{x}{A tool (an \code{llmr_tool} / \code{\link[=agent_tool]{agent_tool()}}) to gate, or a name (label)
-when used as a standalone gate marker.}
+\item{x}{A tool (an \code{llmr_tool} / \code{\link[=agent_tool]{agent_tool()}}) to require approval
+for, or a name (label) for a workflow gate.}
 
-\item{prompt}{Optional text shown to the human reviewer.}
+\item{prompt}{Optional text stored with the tool or workflow gate.}
 }
 \value{
-The gated tool (when \code{x} is a tool), or a gate marker object of
-class \code{llmragent_human_gate}.
+The tool requiring approval, or a gate marker of class
+\code{llmragent_human_gate}.
 }
 \description{
-\code{human_gate()} is a marker used in two places. As a wrapper, \code{human_gate(tool)}
-returns the tool with its approval requirement set, equivalent to building it
-with \code{agent_tool(..., requires_approval = TRUE)}. As a workflow node, it
-pauses a run for sign-off until \code{\link[=resume_workflow]{resume_workflow()}} is called. In an agent's
-tool list, any approval-required tool makes the agent run a pausable tool
-loop.
+\code{human_gate(tool)} requires approval before the agent runs the tool.
+You can also set \code{requires_approval = TRUE} in \code{\link[=agent_tool]{agent_tool()}}.
+Pass a name to create a workflow gate. Add it to the workflow with
+\code{\link[=add_node]{add_node()}} and use \code{\link[=resume_workflow]{resume_workflow()}} to continue past it.
 }
 \seealso{
 \code{\link[=approve_tool_call]{approve_tool_call()}}, \code{\link[=resume_run]{resume_run()}}, \code{\link[=agent_tool]{agent_tool()}},

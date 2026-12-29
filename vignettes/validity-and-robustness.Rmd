@@ -1,0 +1,106 @@
+---
+title: "Check sensitivity to model settings and persona wording"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Check sensitivity to model settings and persona wording}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r options, include=FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+live <- identical(tolower(Sys.getenv("LLMRAGENT_RUN_VIGNETTES", "false")), "true")
+```
+
+A model might rate the same survey item differently when you change
+the sampling temperature. You can measure that variation by repeating
+the question under each setting.
+
+## Compare ratings
+
+`agent_robustness()` passes the configuration for each cell to the
+third argument of your function. Use `perturb$config` when building the
+agent. Keep the reply so you can inspect any rating that fails to parse.
+
+```{r setup}
+library(LLMRagent)
+
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+rate_item <- function(cond, rep, perturb) {
+  rater <- agent("Rater", perturb$config)
+  rater$reply(paste(
+    "Rate the clarity of this survey item from 1 (unclear) to 5 (clear).",
+    "Reply with one digit. The item reads, 'Do you take the bus regularly?'"
+  ))
+}
+rating <- function(reply) {
+  value <- trimws(reply)
+  if (!grepl("^[1-5]$", value)) return(NA_real_)
+  as.numeric(value)
+}
+```
+
+```{r robustness, eval=live}
+ratings <- agent_robustness(
+  rate_item,
+  vary = list(temperature = c(0.2, 0.9)),
+  reps = 3,
+  measure = rating,
+  config = cfg
+)
+ratings$cells[, c("temperature", "rep", "result", "error", "measure_error")]
+ratings$axis_status
+ratings$by_axis
+ratings$overall
+```
+
+`instability` is the fraction of measured replies at each level that
+differ from the most common rating at the first level. `fragile` is
+`TRUE` if any such fraction exceeds 0.1. With three replies per level,
+a single difference is enough. Failed calls and invalid ratings count
+toward `failure_rate` and drop out of the comparisons.
+
+The function uses interval Krippendorff's alpha when all measured values
+convert to numbers and nominal alpha otherwise. It pairs the same
+replication numbers across levels. If LLMR records that it dropped a
+varied setting, the function warns, marks the axis `"not applied"` and
+leaves its comparisons missing. An `NA` status means it found no recorded
+omission.
+
+## Vary a persona
+
+`persona_frame()` keeps the text the model sees alongside its source and
+the scope you specify. `persona_variants()` crosses the supplied values
+without calling a model. The `attributes` template controls how the
+values appear in each brief.
+
+```{r personas}
+base <- persona_frame(
+  "A first-time voter in a competitive district.",
+  id = "voter",
+  source = "synthetic",
+  scope = list(country = "US")
+)
+people <- persona_variants(
+  base,
+  vary = list(age = c("22", "52"), employment = c("salaried", "hourly")),
+  prompt_templates = list(attributes = "The participant reported {{attributes}}.")
+)
+tibble::as_tibble(people)[, c("id", "variant_of")]
+people$persona[[1]]$text
+audit <- persona_audit(people)
+audit
+diagnostics(audit)
+```
+
+The `variant_of` column identifies the base persona. Use `id` to match
+each brief to its row in the audit.
+
+The offline audit flags a few English expressions that attribute behavior
+to group membership. Read the briefs even when none match. The mean
+caricature score is `NaN` here because the offline check assigns no
+scores. Use `persona_audit(people, config = cfg)` to ask a model to
+score caricature and essentialism.
+
+To have a model write the briefs, supply `config` and `n` to
+`persona_variants()`. The model chooses the attribute values in that case.
